@@ -48,7 +48,8 @@ def cite(m):
 
 def fix(text: str) -> str:
     text = re.sub(r"~?\\cite\{(.*?)\}", lambda m: "\u00a0" + cite(m), text)
-    refs_map = {"fig:arch": "1", "fig:retrieval": "2", "tab:retrieval": "I", "tab:main": "II", "alg:agent": "1"}
+    refs_map = {"fig:arch": "1", "fig:retrieval": "2", "tab:retrieval": "I", "tab:main": "II", "tab:ml": "III",
+                "alg:agent": "1"}
     text = re.sub(r"\\ref\{(.*?)\}", lambda m: refs_map.get(m.group(1), "?"), text)
 
     # small caps labels: upright capitals (math -> \mathrm)
@@ -65,19 +66,9 @@ def fix(text: str) -> str:
 
 
 INLINE = {
-    r"$C\subseteq\mathcal{D}$": r"\textit{C} ⊆ 𝒟",
-    r"$Q$": r"\textit{Q}", r"$R$": r"\textit{R}", r"$c$": r"\textit{c}", r"$k$": r"\textit{k}",
-    r"$m$": r"\textit{m}", r"$q$": r"\textit{q}",
-    r"$R_k(q)$": r"\textit{R}\textsubscript{\textit{k}}(\textit{q})",
-    r"$T=4$": r"\textit{T} = 4", r"$\geq$": "≥", r"$\mathcal{D}$": "𝒟", r"$_2$": r"\textsubscript{2}",
-    r"$_{\textsc{Nei}}$": r"\textsubscript{NEI}", r"$_{\textsc{Ref}}$": r"\textsubscript{REF}",
-    r"$_{\textsc{Sup}}$": r"\textsubscript{SUP}",
-    r"$b=0.75$": r"\textit{b} = 0.75", r"$k=5$": r"\textit{k} = 5",
-    r"$k_1=1.5$": r"\textit{k}\textsubscript{1} = 1.5", r"$m=10$": r"\textit{m} = 10", r"$n=3$": r"\textit{n} = 3",
-    r"$q_0$": r"\textit{q}\textsubscript{0}",
-    r"$q_1,\dots,q_n$": r"\textit{q}\textsubscript{1}, …, \textit{q}\textsubscript{\textit{n}}",
+    r"$C$": r"\textit{C}", r"$\le$": "≤", r"$b=0.75$": r"\textit{b} = 0.75", r"$c$": r"\textit{c}",
+    r"$k$": r"\textit{k}", r"$k=20$": r"\textit{k} = 20", r"$k_1=1.5$": r"\textit{k}\textsubscript{1} = 1.5",
     r"$y\in\{\textsc{Sup},\textsc{Ref},\textsc{Nei}\}$": r"\textit{y} ∈ \{SUP, REF, NEI\}",
-    r"$|\mathcal{D}|=5{,}240$": "|𝒟| = 5,240",
 }
 for k_, v_ in INLINE.items():
     body = body.replace(k_, v_)
@@ -134,12 +125,10 @@ def number_captions(m):
     return f"\\begin{{{env}}}{inner}\\end{{{env}}}"
 
 
+body = body.replace("\\begin{figure*}", "\\begin{figure}").replace("\\end{figure*}", "\\end{figure}")
+body = body.replace("width=0.85\\textwidth", "width=\\columnwidth")
 body = re.sub(r"\\begin\{(figure|table\*?)\}(.*?)\\end\{\1\}", number_captions, body, flags=re.S)
 
-# Table I: flatten the two-level header for Word
-body = re.sub(r"\\begin\{tabular\}\{lccccccc\}.*?\\midrule",
-              r"\\begin{tabular}{lccccccc}\\toprule Retriever & R@1 & R@5 & R@10 & R@20 & Hit@5 & Hit@10 & ms/query\\\\ \\midrule",
-              body, flags=re.S)
 body = body.replace("\\begin{table*}", "\\begin{table}").replace("\\end{table*}", "\\end{table}")
 body = body.replace("\\setlength{\\tabcolsep}{4pt}", "")
 
@@ -298,13 +287,13 @@ doc = re.sub(r"(<w:tbl>.*?</w:tbl>)", lambda m: m.group(1) if "w:tblBorders><w:t
              re.sub(r"<w:pPr>", '<w:pPr><w:spacing w:before="0" w:after="0"/>', m.group(1))
              .replace("<w:rPr>", '<w:rPr><w:sz w:val="15"/><w:szCs w:val="15"/>'), doc, flags=re.S)
 
-def size_table(tbl, total, first_share):
+def size_table(tbl, total, first_share, second_share=None):
     ncols = len(re.findall(r"<w:gridCol\b", tbl))
     if ncols == 0:
         return tbl
-    first = int(total * first_share)
-    rest = (total - first) // (ncols - 1) if ncols > 1 else 0
-    widths = [first] + [rest] * (ncols - 1)
+    lead = [int(total * first_share)] + ([int(total * second_share)] if second_share else [])
+    rest = (total - sum(lead)) // (ncols - len(lead)) if ncols > len(lead) else 0
+    widths = lead + [rest] * (ncols - len(lead))
     tbl = re.sub(r"<w:tblGrid>.*?</w:tblGrid>",
                  "<w:tblGrid>" + "".join(f'<w:gridCol w:w="{w}"/>' for w in widths) + "</w:tblGrid>", tbl, flags=re.S)
     tbl = re.sub(r'<w:tblW [^>]*/>', f'<w:tblW w:w="{total}" w:type="dxa"/>', tbl, count=1)
@@ -353,14 +342,19 @@ if i_ > 0:
     cap = doc.rfind("<w:p>", 0, t0)  # caption paragraph precedes the table
     cap = max(cap, doc.rfind("<w:p ", 0, t0))
     t1 = doc.find("</w:tbl>", i_) + len("</w:tbl>")
-    tbl = size_table(doc[t0:t1], 10196, 0.2)
+    tbl = size_table(doc[t0:t1], 10196, 0.09, 0.21)
     doc = doc[:cap] + sect(2) + doc[cap:t0] + tbl + sect(1) + doc[t1:]
 
-i_ = doc.find("ms/query</w:t>")
-if i_ > 0:
-    t0 = doc.rfind("<w:tbl>", 0, i_)
-    t1 = doc.find("</w:tbl>", i_) + len("</w:tbl>")
-    doc = doc[:t0] + size_table(doc[t0:t1], 4920, 0.16) + doc[t1:]
+def _col_tables(m):
+    t = m.group(0)
+    if 'w:val="nil"' in t or 'w:w="10196"' in t:
+        return t
+    if "ms/query" in t:
+        return size_table(t, 4920, 0.16)
+    return size_table(t, 4920, 0.17, 0.26)
+
+
+doc = re.sub(r"<w:tbl>.*?</w:tbl>", _col_tables, doc, flags=re.S)
 
 files["word/document.xml"] = doc.encode("utf-8")
 files["word/styles.xml"] = styles.encode("utf-8")

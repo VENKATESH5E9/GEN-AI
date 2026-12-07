@@ -1,30 +1,31 @@
 \documentclass[border=4pt]{standalone}
 \usepackage{tikz}
-\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric}
 \begin{document}
 \sffamily\footnotesize
 \begin{tikzpicture}[
-  node distance=5mm and 6mm,
+  node distance=5mm and 7mm,
   box/.style={draw, rounded corners=2pt, align=center, minimum height=9mm, inner sep=3pt, fill=#1},
   box/.default=white,
-  db/.style={draw, cylinder, shape border rotate=90, aspect=0.18, align=center, minimum height=11mm, inner sep=2pt, fill=gray!10},
+  tool/.style={draw, rounded corners=2pt, align=center, minimum width=33mm, minimum height=7mm, inner sep=2pt, fill=green!12},
   arr/.style={-{Stealth[length=2mm]}, thick}]
-\node[box=blue!8] (claim) {Claim $c$};
-\node[box=orange!15, right=of claim] (plan) {LLM planner\\[-1pt]{\scriptsize sub-questions + queries}};
-\node[box=green!12, right=of plan] (ret) {Retriever\\[-1pt]{\scriptsize BM25 / hybrid}};
-\node[db, above=4mm of ret] (kb) {Climate-FEVER\\[-1pt]{\scriptsize 5,240 sentences}};
-\node[box=green!12, right=of ret] (pool) {Evidence pool $\mathcal{E}$\\[-1pt]{\scriptsize RRF-ranked, top $m$}};
-\node[box=orange!15, below=7mm of pool] (reason) {LLM reasoner\\[-1pt]{\scriptsize search or verdict?}};
-\node[box=red!10] (guard) at (plan |- reason) {Grounding\\guard};
-\node[box=blue!8] (out) at (claim |- reason) {Verdict $y$ +\\[-1pt]cited evidence};
-\draw[arr] (claim) -- (plan);
-\draw[arr] (plan) -- node[above,font=\scriptsize]{$q_{1..n}$} (ret);
-\draw[arr] (claim.south) |- ++(0,-3.5mm) -| ([xshift=-3mm]ret.south);
-\draw[arr] (kb) -- (ret);
-\draw[arr] (ret) -- (pool);
-\draw[arr] (pool) -- (reason);
-\draw[arr] (reason.west) -| node[pos=0.3,above,font=\scriptsize]{new query $q_{t}$} ([xshift=3mm]ret.south);
-\draw[arr] (reason.south) -- ++(0,-4mm) -| node[pos=0.25,below,font=\scriptsize]{verdict $\hat{y}$, citations $C$} (guard.south);
+\node[box=blue!8] (claim) {Claim $c$\\[-1pt]{\scriptsize EN / Telugu / Hindi}};
+\node[box=orange!15, right=of claim] (dec) {Claim\\decomposition\\[-1pt]{\scriptsize (optional)}};
+\node[box=orange!25, right=10mm of dec, minimum height=16mm] (agent) {LangChain agent\\[-1pt]{\scriptsize \texttt{create\_agent}}\\[-1pt]{\scriptsize LLM decides tool + query}};
+\node[tool, right=14mm of agent, yshift=13mm] (t1) {Scientific corpus\\[-2pt]{\scriptsize BM25, 5,183 abstracts}};
+\node[tool, below=1.5mm of t1] (t2) {Wikipedia};
+\node[tool, below=1.5mm of t2] (t3) {arXiv};
+\node[tool, below=1.5mm of t3] (t4) {Web search};
+\node[draw, cylinder, shape border rotate=90, aspect=0.2, fill=gray!10, align=center, below=9mm of agent] (reg) {Evidence registry\\[-1pt]{\scriptsize E1, E2, \dots}};
+\node[box=red!10, left=of reg] (guard) {Grounding\\guard};
+\node[box=blue!8, left=of guard] (out) {Verdict + cited\\evidence + rationale};
+\draw[arr] (claim) -- (dec);
+\draw[arr] (dec) -- node[above,font=\scriptsize]{sub-claims} (agent);
+\draw[arr] (claim.north) -- ++(0,5mm) -| (agent.north);
+\foreach \t in {t1,t2,t3,t4} { \draw[arr] (agent.east) -- (\t.west); }
+\draw[arr] (t4.south) |- (reg.east);
+\draw[arr, dashed] (reg.north) -- node[right,font=\scriptsize]{results} (agent.south);
+\draw[arr] (agent.south west) to[out=-120,in=60] node[pos=0.35,left,font=\scriptsize]{Verdict} (guard.north);
 \draw[arr] (guard) -- (out);
 \end{tikzpicture}
 \end{document}
