@@ -1,8 +1,7 @@
 """Runtime configuration.
 
-Values are read from environment variables (optionally loaded from a local
-``.env`` file, which is git-ignored). Nothing secret is ever written to disk
-by this package.
+Values come from environment variables, optionally loaded from a local ``.env``
+file (git-ignored). Nothing secret is written to disk by this package.
 """
 from __future__ import annotations
 
@@ -20,10 +19,9 @@ except Exception:  # pragma: no cover
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
 RESULTS_DIR = PROJECT_ROOT / "results"
-CACHE_DIR = PROJECT_ROOT / ".cache"
 
-# OpenAI-compatible endpoints. Every provider below speaks the same
-# Chat Completions protocol, so one client covers all of them.
+# Every provider below speaks the OpenAI Chat Completions protocol (with tool calling),
+# so one LangChain chat model class (ChatOpenAI + base_url) covers all of them.
 PROVIDERS = {
     "groq": {
         "base_url": "https://api.groq.com/openai/v1",
@@ -45,7 +43,7 @@ PROVIDERS = {
     },
     "ollama": {
         "base_url": "http://localhost:11434/v1",
-        "key_env": "OLLAMA_API_KEY",  # Ollama ignores the key
+        "key_env": "OLLAMA_API_KEY",  # ignored by Ollama
         "default_model": "llama3.1:8b",
         "models": ["llama3.1:8b", "qwen2.5:7b"],
     },
@@ -58,13 +56,10 @@ class Settings:
     model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", ""))
     temperature: float = 0.0
     max_tokens: int = 1024
-    # Retrieval
-    top_k: int = 5
-    retriever: str = "bm25"  # bm25 | tfidf | dense | hybrid
-    # Agent
-    max_steps: int = 4
-    max_pool: int = 10
-    use_wikipedia: bool = False
+    # agent limits
+    max_model_calls: int = 6     # LLM calls per claim inside the agent loop
+    results_per_tool: int = 4    # results returned by each tool call
+    snippet_chars: int = 350     # characters kept per result (controls token use)
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDERS:

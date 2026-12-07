@@ -1,6 +1,6 @@
 """Evidence retrieval.
 
-Three retrievers share one interface ``search(query, k) -> list[(Passage, score)]``:
+Retrievers over a local corpus share one interface ``search(query, k) -> list[(Doc, score)]``:
 
 * BM25 (lexical, default; no model download)
 * TF-IDF cosine (lexical baseline)
@@ -15,7 +15,7 @@ from typing import Protocol
 
 import numpy as np
 
-from .data import Passage
+from .datasets import Doc as Passage
 
 _TOKEN = re.compile(r"[a-z0-9]+")
 _STOP = set(

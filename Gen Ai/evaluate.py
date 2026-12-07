@@ -1,17 +1,15 @@
-"""Evaluate the fact-checking pipelines on a balanced Climate-FEVER sample.
+"""Evaluate the fact-checking pipelines on SciFact and FEVER (English, Telugu, Hindi).
 
 Examples
 --------
-    python evaluate.py                               # 15 claims per class, all three methods
-    python evaluate.py --per-class 10 --methods agent
-    python evaluate.py --model openai/gpt-oss-120b --tag 120b
+    python evaluate.py                                   # SciFact + FEVER, English, 4 methods, 5 claims/label
+    python evaluate.py --dataset scifact --per-class 10
+    python evaluate.py --langs en te hi                  # adds the multilingual experiment
+    python evaluate.py --summary-only                    # recompute tables from saved predictions
 
-Outputs (in results/):
-    predictions_<tag>_<method>.jsonl   one line per claim
-    summary_<tag>.json                 all metrics
-    summary_<tag>.md                   the results table for the paper / README
-
-LLM answers are cached in .cache/, so an interrupted run can simply be restarted.
+Every prediction is appended to results/runs/<tag>/<dataset>_<lang>_<method>.jsonl as soon as it
+is made, so an interrupted run (e.g. the provider's daily quota) continues where it stopped when
+you run the same command again. Tables: results/summary_<tag>.md / .json
 """
 from __future__ import annotations
 
@@ -21,143 +19,177 @@ import sys
 import time
 
 from factcheck.config import RESULTS_DIR, Settings
-from factcheck.data import evaluation_claims, load, stratified_sample
-from factcheck.llm import ChatLLM, DailyLimitError, LLMError
-from factcheck.metrics import citation_precision, classification_report, evidence_hit_rate, evidence_recall
-from factcheck.pipelines import build_checker
-from factcheck.retrieval import build_retriever
+from factcheck.datasets import data_source, load, stratified_sample
+from factcheck.llm import DailyLimitError, MissingKeyError, build_chat_model, is_daily_limit
+from factcheck.metrics import classification_report, hit_at_k, recall_at_k
+from factcheck.multilingual import LANGS, translate_claims
+from factcheck.pipelines import METHODS, build_checker
+from factcheck.retrieval import BM25Retriever
 
-METHOD_NAMES = {
-    "llm_only": "LLM only (no retrieval)",
-    "single_rag": "Single-shot RAG",
-    "agent_no_plan": "Agent without planning",
-    "agent": "Evidence-retrieving agent (ours)",
-}
+KS = (1, 5, 10, None)
+GOLD_PREFIX = {"scifact": "sf:", "fever": "wiki:"}
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--methods", nargs="+", default=["llm_only", "single_rag", "agent"],
-                    choices=list(METHOD_NAMES))
-    ap.add_argument("--per-class", type=int, default=15,
-                    help="claims per label (default 15 -> 45 claims, fits Groq's free daily quota)")
-    ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--provider", default=None)
-    ap.add_argument("--model", default=None)
-    ap.add_argument("--retriever", default="bm25", choices=["bm25", "tfidf", "dense", "hybrid"])
-    ap.add_argument("--top-k", type=int, default=5)
-    ap.add_argument("--max-steps", type=int, default=4)
-    ap.add_argument("--max-pool", type=int, default=10)
-    ap.add_argument("--sleep", type=float, default=0.0, help="pause between claims (helps with rate limits)")
-    ap.add_argument("--tag", default="main")
-    args = ap.parse_args()
+def run_dir(tag: str):
+    return RESULTS_DIR / "runs" / tag
 
-    kw = {}
+
+def done_ids(path) -> set[str]:
+    if not path.exists():
+        return set()
+    out = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            row = json.loads(line)
+            if not row.get("error"):
+                out.add(row["cid"])
+    return out
+
+
+def evaluate(args) -> int:
+    kw = {"max_model_calls": args.max_calls}
     if args.provider:
         kw["provider"] = args.provider
     if args.model:
         kw["model"] = args.model
     settings = Settings(**kw)
-    llm = ChatLLM(settings)
     try:
-        _ = llm.client
-    except LLMError as e:
+        model = build_chat_model(settings)
+    except MissingKeyError as e:
         print(f"ERROR: {e}")
         return 1
-
-    corpus, claims = load()
-    sample = stratified_sample(evaluation_claims(claims), args.per_class, args.seed)
-    print(f"Corpus: {len(corpus)} passages | evaluation sample: {len(sample)} claims | "
-          f"model: {settings.provider}/{settings.model} | retriever: {args.retriever}")
-    retriever = build_retriever(corpus, args.retriever)
-
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    summary = {"config": {**vars(args), "provider": settings.provider, "model": settings.model,
-                          "corpus_size": len(corpus)}, "methods": {}}
-
-    for method in args.methods:
-        checker = build_checker(method, llm, retriever, top_k=args.top_k, **(
-            {"max_steps": args.max_steps, "max_pool": args.max_pool} if method.startswith("agent") else {}))
-        rows, errors = [], 0
-        t_start = time.time()
-        for i, c in enumerate(sample, 1):
+    out_dir = run_dir(args.tag)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "config.json").write_text(json.dumps({**vars(args), "provider": settings.provider,
+                                                     "model": settings.model}, indent=2))
+    datasets = ["scifact", "fever"] if args.dataset == "both" else [args.dataset]
+    for ds in datasets:
+        docs, claims = load(ds)
+        sample = stratified_sample(claims, args.per_class, args.seed)
+        retriever = BM25Retriever(docs) if docs else None
+        print(f"\n=== {ds}: {len(sample)} claims (source: {data_source(ds)}) | model {settings.provider}/{settings.model}")
+        for lang in args.langs:
+            methods = args.methods if lang == "en" else [m for m in args.methods if m in args.ml_methods]
             try:
-                res = checker.check(c.text)
-                row = res.to_dict()
-            except DailyLimitError as e:
-                print(f"\nSTOPPED at claim {i}/{len(sample)} of '{method}': {e}")
-                return 2
-            except LLMError as e:
-                errors += 1
-                row = {"claim": c.text, "method": method, "label": "NOT_ENOUGH_INFO", "error": str(e),
-                       "cited": [], "pool": [], "latency": 0, "llm_calls": 0, "prompt_tokens": 0,
-                       "completion_tokens": 0, "cache_hits": 0, "downgraded": False}
-                if "401" in str(e) or "invalid_api_key" in str(e).lower():
-                    print("ERROR: the API key was rejected. Check your .env file.")
-                    return 1
-            row.update({"cid": c.cid, "gold": c.label, "gold_evidence": c.gold_evidence})
-            rows.append(row)
-            mark = "OK " if row["label"] == c.label else "-- "
-            print(f"[{method}] {i:3d}/{len(sample)} {mark} gold={c.label:<16} pred={row['label']:<16} "
-                  f"calls={row['llm_calls']} {row['latency']:.1f}s")
-            if args.sleep:
-                time.sleep(args.sleep)
-
-        with open(RESULTS_DIR / f"predictions_{args.tag}_{method}.jsonl", "w", encoding="utf-8") as fh:
-            for r in rows:
-                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
-
-        gold = [r["gold"] for r in rows]
-        pred = [r["label"] for r in rows]
-        rep = classification_report(gold, pred)
-        fresh = [r for r in rows if r["llm_calls"] > 0]
-        rep.update({
-            "name": METHOD_NAMES[method],
-            "evidence_recall": evidence_recall([r["gold_evidence"] for r in rows], [r["pool"] for r in rows])
-            if method != "llm_only" else None,
-            "evidence_hit_rate": evidence_hit_rate([r["gold_evidence"] for r in rows], [r["pool"] for r in rows])
-            if method != "llm_only" else None,
-            "citation_precision": citation_precision([r["gold_evidence"] for r in rows], [r["cited"] for r in rows])
-            if method != "llm_only" else None,
-            "avg_llm_calls": sum(r["llm_calls"] + r["cache_hits"] for r in rows) / len(rows),
-            "avg_tokens": sum(r["prompt_tokens"] + r["completion_tokens"] for r in rows) / len(rows),
-            "avg_latency_s": (sum(r["latency"] for r in fresh) / len(fresh)) if fresh else None,
-            "downgraded": sum(bool(r.get("downgraded")) for r in rows),
-            "errors": errors,
-            "wall_time_s": time.time() - t_start,
-        })
-        summary["methods"][method] = rep
-        print(f"==> {METHOD_NAMES[method]}: accuracy={rep['accuracy']:.3f} macro-F1={rep['macro_f1']:.3f}")
-
-    with open(RESULTS_DIR / f"summary_{args.tag}.json", "w", encoding="utf-8") as fh:
-        json.dump(summary, fh, indent=2)
-    md = to_markdown(summary)
-    (RESULTS_DIR / f"summary_{args.tag}.md").write_text(md, encoding="utf-8")
-    print("\n" + md)
+                texts = translate_claims(model, sample, ds, lang)
+            except Exception as e:
+                if is_daily_limit(e):
+                    print(f"\nSTOPPED (daily quota) while translating to {LANGS[lang]}. Run again tomorrow.")
+                    return 2
+                raise
+            for method in methods:
+                path = out_dir / f"{ds}_{lang}_{method}.jsonl"
+                done = done_ids(path)
+                todo = [c for c in sample if c.cid not in done]
+                if not todo:
+                    print(f"[{ds}/{lang}/{method}] already complete")
+                    continue
+                checker = build_checker(method, model, settings, ds, retriever)
+                for i, c in enumerate(todo, 1):
+                    claim_text = texts[c.cid]
+                    try:
+                        row = checker.check(claim_text).to_dict()
+                    except Exception as e:  # noqa: BLE001
+                        if is_daily_limit(e):
+                            print(f"\nSTOPPED: daily quota reached for {settings.model} "
+                                  f"({ds}/{lang}/{method}, {len(done) + i - 1}/{len(sample)} done). "
+                                  "Run the same command again tomorrow to continue.")
+                            return 2
+                        row = {"claim": claim_text, "method": method, "label": "NOT_ENOUGH_INFO",
+                               "error": f"{type(e).__name__}: {e}"[:500], "retrieved": [], "cited": [],
+                               "model_calls": 0, "tokens": 0, "latency": 0}
+                    row.update({"cid": c.cid, "dataset": ds, "lang": lang, "gold": c.label, "gold_evidence": c.gold,
+                                "claim_en": c.text})
+                    with open(path, "a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    ok = "OK " if row["label"] == c.label else ("ERR" if row.get("error") else "-- ")
+                    print(f"[{ds}/{lang}/{method}] {len(done) + i:3d}/{len(sample)} {ok} gold={c.label:<16} "
+                          f"pred={row['label']:<16} tools={row.get('tool_calls', 0)} tokens={row['tokens']} "
+                          f"{row['latency']:.1f}s")
+                    if args.sleep:
+                        time.sleep(args.sleep)
     return 0
 
 
-def _f(x, pct=True):
-    if x is None:
-        return "–"
-    return f"{100 * x:.1f}" if pct else f"{x:.1f}"
+def summarize(tag: str) -> dict:
+    out_dir = run_dir(tag)
+    cfg = json.loads((out_dir / "config.json").read_text()) if (out_dir / "config.json").exists() else {}
+    table = []
+    for path in sorted(out_dir.glob("*.jsonl")):
+        ds, lang, method = path.stem.split("_", 2)
+        rows = [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+        # keep the last record per claim (a re-run after an error replaces it)
+        rows = list({r["cid"]: r for r in rows}.values())
+        rep = classification_report([r["gold"] for r in rows], [r["label"] for r in rows])
+        pref = GOLD_PREFIX[ds]
+        retrieved = [[x for x in r.get("retrieved", []) if x.startswith(pref)] for r in rows]
+        gold = [r["gold_evidence"] for r in rows]
+        rec = {("all" if k is None else str(k)): recall_at_k(gold, retrieved, k) for k in KS}
+        hits = {("all" if k is None else str(k)): hit_at_k(gold, retrieved, k) for k in KS}
+        ok = [r for r in rows if not r.get("error")]
+        entry = {"dataset": ds, "lang": lang, "method": method, "name": METHODS.get(method, method), **rep,
+                 "evidence_recall": rec if method != "closed_book" else None,
+                 "evidence_hit": hits if method != "closed_book" else None,
+                 "avg_model_calls": sum(r.get("model_calls", 0) for r in ok) / max(1, len(ok)),
+                 "avg_tool_calls": sum(r.get("tool_calls", 0) for r in ok) / max(1, len(ok)),
+                 "avg_tokens": sum(r.get("tokens", 0) for r in ok) / max(1, len(ok)),
+                 "avg_latency_s": sum(r.get("latency", 0) for r in ok) / max(1, len(ok)),
+                 "downgraded": sum(bool(r.get("downgraded")) for r in rows),
+                 "errors": len(rows) - len(ok)}
+        table.append(entry)
+    order = {m: i for i, m in enumerate(METHODS)}
+    table.sort(key=lambda e: (e["dataset"], list(LANGS).index(e["lang"]), order.get(e["method"], 9)))
+    summary = {"config": cfg, "results": table}
+    (RESULTS_DIR / f"summary_{tag}.json").write_text(json.dumps(summary, indent=2))
+    (RESULTS_DIR / f"summary_{tag}.md").write_text(to_markdown(summary), encoding="utf-8")
+    return summary
+
+
+def _p(x):
+    return "–" if x is None else f"{100 * x:.1f}"
 
 
 def to_markdown(summary: dict) -> str:
-    cfg = summary["config"]
-    lines = [f"Model: `{cfg['provider']}/{cfg['model']}` · retriever: {cfg['retriever']} · "
-             f"top-k: {cfg['top_k']} · claims: {cfg['per_class'] * 3}",
-             "",
-             "| Method | Accuracy | Macro-F1 | F1 SUP | F1 REF | F1 NEI | Evidence recall | Citation precision | LLM calls | Tokens | Latency (s) |",
-             "|---|---|---|---|---|---|---|---|---|---|---|"]
-    for m, r in summary["methods"].items():
-        pc = r["per_class"]
-        lat = "–" if r["avg_latency_s"] is None else f"{r['avg_latency_s']:.2f}"
-        lines.append(
-            f"| {r['name']} | {_f(r['accuracy'])} | {_f(r['macro_f1'])} | {_f(pc['SUPPORTS']['f1'])} | "
-            f"{_f(pc['REFUTES']['f1'])} | {_f(pc['NOT_ENOUGH_INFO']['f1'])} | {_f(r['evidence_recall'])} | "
-            f"{_f(r['citation_precision'])} | {r['avg_llm_calls']:.1f} | {r['avg_tokens']:.0f} | {lat} |")
+    cfg = summary.get("config", {})
+    lines = [f"Model: `{cfg.get('provider')}/{cfg.get('model')}` · claims per label: {cfg.get('per_class')} · "
+             f"max LLM calls per claim: {cfg.get('max_calls')}", "",
+             "| Dataset | Lang | Method | n | Accuracy | Macro-F1 | Recall@1 | Recall@5 | Recall@10 | "
+             "LLM calls | Tool calls | Tokens | Latency (s) | Errors |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for e in summary["results"]:
+        r = e["evidence_recall"] or {}
+        lines.append(f"| {e['dataset']} | {e['lang']} | {e['name']} | {e['n']} | {_p(e['accuracy'])} | "
+                     f"{_p(e['macro_f1'])} | {_p(r.get('1'))} | {_p(r.get('5'))} | {_p(r.get('10'))} | "
+                     f"{e['avg_model_calls']:.1f} | {e['avg_tool_calls']:.1f} | {e['avg_tokens']:.0f} | "
+                     f"{e['avg_latency_s']:.1f} | {e['errors']} |")
     return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dataset", default="both", choices=["scifact", "fever", "both"])
+    ap.add_argument("--methods", nargs="+", default=list(METHODS), choices=list(METHODS))
+    ap.add_argument("--langs", nargs="+", default=["en"], choices=list(LANGS))
+    ap.add_argument("--ml-methods", nargs="+", default=["closed_book", "agent_decomp"], choices=list(METHODS),
+                    help="methods run on Telugu/Hindi claims (default: closed_book agent_decomp)")
+    ap.add_argument("--per-class", type=int, default=5, help="claims per label (default 5 -> 15 per dataset)")
+    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--provider")
+    ap.add_argument("--model")
+    ap.add_argument("--max-calls", type=int, default=6, help="max LLM calls per claim inside the agent")
+    ap.add_argument("--sleep", type=float, default=0.0, help="pause between claims (rate limits)")
+    ap.add_argument("--tag", default="main")
+    ap.add_argument("--summary-only", action="store_true")
+    args = ap.parse_args()
+
+    code = 0 if args.summary_only else evaluate(args)
+    if code == 1:
+        return 1
+    if run_dir(args.tag).exists():
+        s = summarize(args.tag)
+        print("\n" + to_markdown(s))
+        print(f"Saved results/summary_{args.tag}.md and .json")
+    return code
 
 
 if __name__ == "__main__":

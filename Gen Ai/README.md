@@ -1,52 +1,52 @@
-# Evidence-Retrieving LLM Agents for Automated Fact-Checking
+# Evidence-Retrieving LLM Agents for Automated Fact-Checking of Scientific and Technical Claims
 
 **Course-end project – Generative AI** · M.Tech. (AI & Robotics), III Semester
 **Author:** K. Venkatesh (160125763010)
 
-An LLM + RAG application that checks a factual claim the way a human fact-checker would: it
-breaks the claim into sub-questions, searches an evidence corpus over several rounds, and returns
-**SUPPORTED / REFUTED / NOT ENOUGH INFO** together with the exact evidence sentences it relied on.
-The application is evaluated against two baselines (closed-book LLM and single-shot RAG) on the
-Climate-FEVER benchmark.
+A **LangChain tool-augmented agent** checks scientific and technical claims. It searches a corpus of
+research abstracts, **Wikipedia**, **arXiv** and the **web**, then returns **SUPPORTED / REFUTED / NOT ENOUGH
+INFO** with the exact sources it relied on. It is compared with a **closed-book LLM** (no retrieval) and
+single-shot RAG on **SciFact** and **FEVER**, using **label accuracy, macro-F1 and evidence recall@k**.
+
+Extensions:
+- **Claim decomposition:** complex claims are split into atomic sub-claims, which the agent verifies one by one.
+- **Multilingual claims:** the same agent checks claims written in **Telugu** and **Hindi**.
 
 ---
-
-## Highlights
-
-- **Agentic RAG:** a plan → search → reason loop. The LLM decides when it has enough evidence and
-  what to search for next.
-- **Grounded verdicts:** every SUPPORTED/REFUTED answer must cite retrieved evidence. If it doesn't,
-  a grounding guard changes the verdict to NOT ENOUGH INFO.
-- **Real benchmark:** Climate-FEVER, with 1,535 real-world climate claims and expert-labelled Wikipedia
-  evidence. 5,240 evidence sentences are pooled into one searchable corpus.
-- **Pluggable LLMs:** Groq (default, free key), Google Gemini, OpenAI or a local Ollama model, all
-  through one OpenAI-compatible client.
-- **Streamlit web app** with a verdict card, cited evidence, the full agent trace, a side-by-side
-  comparison of the three methods, an evaluation dashboard and a corpus explorer.
-- **Reproducible evaluation:** fixed-seed balanced sample, cached LLM answers (resumable runs),
-  accuracy, macro-F1, evidence recall, citation precision, cost and latency.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    C[Claim] --> P[LLM planner<br/>sub-questions + queries]
-    P --> R[Retriever<br/>BM25 / hybrid RRF]
-    C --> R
-    R --> E[(Evidence pool<br/>RRF-ranked, top 10)]
-    E --> A{LLM reasoner}
-    A -- "need more evidence:<br/>new query" --> R
-    A -- verdict + citations --> G[Grounding guard]
-    G --> V[SUPPORTED / REFUTED /<br/>NOT ENOUGH INFO<br/>+ cited sentences]
-    K[(Climate-FEVER corpus<br/>5,240 Wikipedia sentences)] --> R
-    W[(Live Wikipedia<br/>optional, app only)] -.-> R
+    C["Claim<br/>(EN / తెలుగు / हिन्दी)"] --> D["Claim decomposition<br/>(optional, LLM)"]
+    D --> A{"LangChain agent<br/>create_agent + LLM"}
+    C --> A
+    A -- tool call --> T1["search_scientific_corpus<br/>BM25 · 5,183 SciFact abstracts"]
+    A -- tool call --> T2["search_wikipedia<br/>MediaWiki API"]
+    A -- tool call --> T3["search_arxiv<br/>arXiv API"]
+    A -- tool call --> T4["web_search<br/>DuckDuckGo"]
+    T1 & T2 & T3 & T4 --> R[("Evidence registry<br/>E1, E2, … in retrieval order")]
+    R --> A
+    A -- "Verdict (structured output)" --> G["Grounding guard"]
+    G --> V["SUPPORTED / REFUTED / NOT ENOUGH INFO<br/>+ cited evidence + rationale"]
 ```
 
-| Method | What it does | LLM calls |
+| Method | Retrieval | LLM calls |
 |---|---|---|
-| LLM only | Answers from the model's own knowledge (closed book) | 1 |
-| Single-shot RAG | Retrieves top-k with the claim as query, then one verdict call | 1 |
-| **Evidence-retrieving agent (ours)** | Plan → multi-query retrieval → up to 4 reason/search steps → grounded verdict | 2–5 |
+| Closed-book LLM | none (model memory) | 1 |
+| Single-shot RAG | one search with the claim (SciFact corpus / Wikipedia) | 1 |
+| Tool-augmented agent | the agent chooses tools and queries, up to the call limit | 2–6 |
+| Agent + claim decomposition | decomposition step, then the agent | 3–7 |
+
+Key design points:
+- **One client for every provider.** `ChatOpenAI` with a custom `base_url` works for Groq (default, free key),
+  Gemini, OpenAI and local Ollama models.
+- **Structured, cited verdicts.** LangChain `ToolStrategy(Verdict)` returns label, confidence, evidence ids and
+  rationale. Every search result gets an id (E1, E2, …) that the verdict must cite.
+- **Grounding guard.** A SUPPORTED/REFUTED verdict without a valid citation becomes NOT ENOUGH INFO.
+- **Budget control.** `ModelCallLimitMiddleware` caps LLM calls per claim. If the cap is hit, one final call
+  decides from the evidence collected so far.
+- **No answer-key leakage.** Web results from dataset-hosting sites (Hugging Face, GitHub, Kaggle, …) are dropped.
 
 ## Quick start
 
@@ -55,19 +55,16 @@ Requires Python 3.10 or newer.
 ```bash
 git clone https://github.com/VENKATESH5E9/GEN-AI.git
 cd "GEN-AI/Gen Ai"
-
 python -m venv .venv
-# Windows:  .venv\Scripts\activate
-# macOS/Linux:  source .venv/bin/activate
+# Windows:  .venv\Scripts\activate        macOS/Linux:  source .venv/bin/activate
 pip install -r requirements.txt
 
-# API key: get a free one at https://console.groq.com (API Keys -> Create)
 copy .env.example .env        # Windows   (macOS/Linux: cp .env.example .env)
-# open .env and paste the key after GROQ_API_KEY=
+# open .env and paste your free Groq key (https://console.groq.com -> API Keys) after GROQ_API_KEY=
 ```
 
-The Climate-FEVER data (3 MB) is downloaded automatically the first time you run the app or an
-evaluation.
+SciFact and FEVER are downloaded automatically on first use. The official sources are tried first, then
+public copies; the source used is written to `data/<dataset>/SOURCE.txt`.
 
 ### Run the app
 
@@ -75,22 +72,25 @@ evaluation.
 streamlit run app.py
 ```
 
-Open http://localhost:8501, choose an example claim (or type your own) and click **Check claim**.
-Tick **Compare all three methods** in the sidebar to see the baselines side by side.
+Choose an example (scientific, Wikipedia, Telugu or Hindi) or type a claim, then click **Check claim**. In the
+sidebar you can switch tools on and off, pick the method, or tick **Compare all four methods**.
 
 ### Run the evaluation
 
 ```bash
-python retrieval_eval.py   # retrieval only, no API key needed (~10 s)
-python evaluate.py         # 45 claims x 3 methods with the LLM
-python make_figures.py     # charts in results/figures/
+python retrieval_eval.py                    # SciFact retrieval study, offline, ~10 s
+python evaluate.py                          # SciFact + FEVER, English, 4 methods, 5 claims per label
+python evaluate.py --langs en te hi         # adds the Telugu and Hindi experiment
+python make_figures.py                      # charts in results/figures/
 ```
 
-`evaluate.py` uses 15 claims per label by default, which fits Groq's free daily quota (about 200K
-tokens per model per day). If the quota runs out, the script stops and tells you. Every answer
-received so far is cached in `.cache/`, so running the same command the next day continues from
-where it stopped. Use `--per-class 30` for a larger run, or `--model openai/gpt-oss-120b --tag 120b`
-to compare model sizes.
+Options: `--dataset scifact|fever|both`, `--per-class N`, `--methods …`, `--model openai/gpt-oss-120b`,
+`--max-calls N`, `--tag NAME`, `--summary-only`.
+
+**Quota note.** The agent uses roughly 5–10K tokens per claim. Groq's free tier allows about 200K tokens per
+model per day. Every prediction is saved as soon as it is made, so if the quota runs out the script stops,
+and running the same command later continues from that point. Groq's pay-as-you-go tier removes the wait for a
+very small cost.
 
 ### Run the tests
 
@@ -98,64 +98,60 @@ to compare model sizes.
 pytest -q
 ```
 
-The tests use a scripted LLM, so they run offline without a key.
+The tests are offline. A local mock of an OpenAI-compatible API drives the real LangChain agent, tool calling,
+structured output, the call-limit fallback and the grounding guard.
 
 ## Results
 
-### Retrieval (no LLM)
+### Retrieval (SciFact, no LLM)
 
-Gold-evidence retrieval with the claim text as the query, over all 907 non-disputed claims that have
-annotated SUPPORTS/REFUTES evidence. *Recall* is the share of gold sentences found. *Hit rate* is the
-share of claims with at least one gold sentence found.
+Claim text as the query over the 5,183 abstracts, for the 188 dev claims with gold evidence:
 
-| Retriever | Recall@1 | Recall@3 | Recall@5 | Recall@10 | Recall@20 | Hit@5 | Hit@10 | ms/query |
-|---|---|---|---|---|---|---|---|---|
-| BM25 | 11.2 | 25.0 | 31.5 | 42.7 | 52.4 | 49.7 | 59.8 | 6.0 |
-| TF-IDF | 9.3 | 19.2 | 26.8 | 36.2 | 47.2 | 42.9 | 53.3 | 1.1 |
+| Retriever | Recall@1 | Recall@3 | Recall@5 | Recall@10 | Recall@20 | Recall@50 | ms/query |
+|---|---|---|---|---|---|---|---|
+| BM25 | 69.6 | 82.6 | 87.0 | 93.6 | 94.4 | 95.4 | 7.3 |
+| TF-IDF | 62.6 | 79.8 | 85.6 | 89.6 | 92.9 | 96.4 | 4.3 |
 
-![Retrieval recall](results/figures/retrieval_recall.png)
-
-Even with k = 5, a single claim-as-query search misses all gold evidence for half of the claims.
-That is the gap the agent's planned, multi-query search is designed to close.
+![SciFact retrieval](results/figures/retrieval_scifact.png)
 
 ### Fact-checking (LLM)
 
-The full comparison table is produced by `python evaluate.py` and saved to
-`results/summary_main.md`. Charts are saved to `results/figures/` and screenshots of the app to
-`docs/screenshots/`.
+Produced by `python evaluate.py`. The tables are in `results/summary_main.md`, the charts in
+`results/figures/`, and the app screenshots in `docs/screenshots/`.
 
 ## Project structure
 
 ```
 Gen Ai/
 ├── app.py                 Streamlit application
-├── evaluate.py            end-to-end evaluation of the three methods
-├── retrieval_eval.py      retrieval-only evaluation (offline)
+├── evaluate.py            evaluation: datasets x languages x methods (resumable)
+├── retrieval_eval.py      offline SciFact retrieval study
 ├── make_figures.py        charts for README / paper
 ├── factcheck/
-│   ├── config.py          providers, models, settings (.env)
-│   ├── data.py            Climate-FEVER download, corpus, balanced sampling
-│   ├── retrieval.py       BM25, TF-IDF, dense, hybrid (RRF)
-│   ├── llm.py             OpenAI-compatible client: retries, JSON parsing, cache
-│   ├── prompts.py         prompt templates
-│   ├── pipelines.py       LLM-only, single-shot RAG, evidence-retrieving agent
-│   ├── wiki.py            optional live Wikipedia search tool
-│   └── metrics.py         accuracy, macro-F1, evidence recall, citation precision
-├── tests/                 unit tests (offline)
-├── results/               metrics (JSON/Markdown) and figures
+│   ├── config.py          providers, models, limits (.env)
+│   ├── datasets.py        SciFact + FEVER loaders, balanced sampling
+│   ├── retrieval.py       BM25 / TF-IDF over the local corpus
+│   ├── tools.py           LangChain tools (corpus, Wikipedia, arXiv, web) + evidence registry
+│   ├── llm.py             LangChain chat-model factory
+│   ├── pipelines.py       closed-book, single-shot RAG, LangChain agent (+ decomposition)
+│   ├── multilingual.py    Telugu / Hindi claim translation (cached)
+│   └── metrics.py         accuracy, macro-F1, evidence recall@k
+├── tests/                 offline tests with a mock OpenAI-compatible server
+├── paper/                 IEEE paper source (LaTeX) + Word converter
+├── results/               metrics, translations, figures
 └── docs/screenshots/      application screenshots
 ```
 
-## Dataset
+## Datasets
 
-T. Diggelmann, J. Boyd-Graber, J. Bulian, M. Ciaramita and M. Leippold, "CLIMATE-FEVER: A Dataset for
-Verification of Real-World Climate Claims," *Tackling Climate Change with Machine Learning Workshop
-at NeurIPS*, 2020. Data: https://github.com/tdiggelm/climate-fever-dataset
+- D. Wadden *et al.*, "Fact or Fiction: Verifying Scientific Claims," *EMNLP*, 2020 (SciFact, CC BY-NC 2.0).
+- J. Thorne *et al.*, "FEVER: a large-scale dataset for Fact Extraction and VERification," *NAACL*, 2018.
 
 ## Limitations
 
-- The corpus pools the evidence sentences annotated for all claims, so it is smaller and more
-  on-topic than open Wikipedia. Citation precision is a lower bound, because a relevant sentence may
-  have been annotated for a different claim.
-- Claims labelled DISPUTED are excluded (three-way classification).
-- Results depend on the LLM. They were measured with the model named in each results file.
+- Telugu and Hindi claims are machine-translated from the English benchmarks, not native-speaker claims.
+  The exact text used is saved in `results/translations/`.
+- FEVER evidence comes from a 2017 Wikipedia dump. The agent reads live Wikipedia, so page-level recall
+  compares against pages that may have been renamed or merged since then.
+- Web search results change over time, so agent runs are not perfectly reproducible.
+- Sample sizes are small because of API quotas.

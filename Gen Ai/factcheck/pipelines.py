@@ -1,238 +1,265 @@
 """Fact-checking pipelines.
 
-1. ``LLMOnlyChecker``   – closed-book baseline: the LLM answers from its own knowledge.
-2. ``SingleRAGChecker`` – one retrieval with the claim as query, then one verdict call.
-3. ``EvidenceAgent``    – the proposed method: plan → iterative search → grounded verdict.
+* ``ClosedBookChecker``  – the LLM answers from its own knowledge (no tools, no retrieval).
+* ``SingleRAGChecker``   – one search with the claim as query, then one verdict call.
+* ``AgentChecker``       – LangChain tool-calling agent (``create_agent``) with corpus, Wikipedia,
+  arXiv and web-search tools. Optional *claim decomposition* first splits the claim into
+  atomic sub-claims that the agent verifies one by one.
 
-All three return a ``CheckResult`` so they can be compared directly.
+Every pipeline returns a ``CheckResult``. Retrieval-based pipelines apply a grounding guard:
+a SUPPORTS/REFUTES verdict that cites no retrieved evidence becomes NOT_ENOUGH_INFO.
 """
 from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
+from typing import Literal
 
-from . import prompts
-from .data import Passage
-from .llm import Usage
+from pydantic import BaseModel, Field
 
-VALID = ("SUPPORTS", "REFUTES", "NOT_ENOUGH_INFO")
-_ALIASES = {
-    "SUPPORT": "SUPPORTS", "SUPPORTED": "SUPPORTS", "TRUE": "SUPPORTS",
-    "REFUTE": "REFUTES", "REFUTED": "REFUTES", "FALSE": "REFUTES",
-    "NEI": "NOT_ENOUGH_INFO", "NOT ENOUGH INFO": "NOT_ENOUGH_INFO", "NOT_ENOUGH_INFORMATION": "NOT_ENOUGH_INFO",
-    "UNVERIFIABLE": "NOT_ENOUGH_INFO", "INSUFFICIENT": "NOT_ENOUGH_INFO",
-}
+from .tools import Evidence, EvidenceRegistry, make_tools, parse_eids
 
+LabelT = Literal["SUPPORTS", "REFUTES", "NOT_ENOUGH_INFO"]
 
-def normalise_label(raw) -> str:
-    lab = str(raw or "").strip().upper().replace("-", "_")
-    lab = _ALIASES.get(lab, _ALIASES.get(lab.replace("_", " "), lab))
-    return lab if lab in VALID else "NOT_ENOUGH_INFO"
+LABEL_GUIDE = (
+    "Labels: SUPPORTS = the evidence clearly confirms the claim; REFUTES = the evidence clearly "
+    "contradicts it; NOT_ENOUGH_INFO = no evidence found, evidence is only loosely related, or it is "
+    "insufficient to decide.")
 
 
-def _conf(raw) -> float:
-    try:
-        return max(0.0, min(1.0, float(raw)))
-    except (TypeError, ValueError):
-        return 0.5
+class Verdict(BaseModel):
+    """Final fact-checking verdict."""
+    label: LabelT = Field(description="SUPPORTS, REFUTES or NOT_ENOUGH_INFO")
+    confidence: float = Field(description="confidence between 0 and 1", ge=0, le=1)
+    evidence_ids: list[str] = Field(default_factory=list,
+                                    description="ids like E1, E3 of the evidence the verdict relies on")
+    rationale: str = Field(description="two or three sentences explaining the verdict")
 
 
-def _ids(raw) -> list[int]:
-    out = []
-    for x in raw or []:
-        try:
-            out.append(int(str(x).strip("[]# ")))
-        except ValueError:
-            continue
-    return out
-
-
-def format_evidence(passages: list[Passage]) -> str:
-    if not passages:
-        return "(no evidence found)"
-    return "\n".join(f"[{i}] {p.display()}" for i, p in enumerate(passages, 1))
+class SubClaims(BaseModel):
+    """Atomic sub-claims of a claim."""
+    sub_claims: list[str] = Field(description="2-4 short, self-contained factual sub-claims, in English")
 
 
 @dataclass
 class CheckResult:
     claim: str
-    label: str
-    confidence: float = 0.5
+    method: str
+    label: str = "NOT_ENOUGH_INFO"
+    confidence: float = 0.0
     rationale: str = ""
-    cited: list[Passage] = field(default_factory=list)
-    pool: list[Passage] = field(default_factory=list)
+    cited: list[Evidence] = field(default_factory=list)
+    registry: EvidenceRegistry = field(default_factory=EvidenceRegistry)
+    sub_claims: list[str] = field(default_factory=list)
     trace: list[dict] = field(default_factory=list)
-    usage: Usage = field(default_factory=Usage)
+    model_calls: int = 0
+    tokens: int = 0
     latency: float = 0.0
-    method: str = ""
-    downgraded: bool = False  # True if the grounding guard changed the verdict
+    downgraded: bool = False
+    hit_call_limit: bool = False
 
     def to_dict(self) -> dict:
         return {
-            "claim": self.claim, "method": self.method, "label": self.label,
-            "confidence": self.confidence, "rationale": self.rationale,
-            "cited": [p.pid for p in self.cited], "pool": [p.pid for p in self.pool],
-            "trace": self.trace, "downgraded": self.downgraded, "latency": round(self.latency, 3),
-            "llm_calls": self.usage.calls, "cache_hits": self.usage.cache_hits,
-            "prompt_tokens": self.usage.prompt_tokens, "completion_tokens": self.usage.completion_tokens,
+            "claim": self.claim, "method": self.method, "label": self.label, "confidence": self.confidence,
+            "rationale": self.rationale, "cited": [e.ref for e in self.cited],
+            "retrieved": self.registry.refs(), "sub_claims": self.sub_claims, "trace": self.trace,
+            "tool_calls": len(self.registry.calls), "model_calls": self.model_calls, "tokens": self.tokens,
+            "latency": round(self.latency, 2), "downgraded": self.downgraded, "hit_call_limit": self.hit_call_limit,
         }
 
 
-def _messages(user: str) -> list[dict]:
-    return [{"role": "system", "content": prompts.SYSTEM}, {"role": "user", "content": user}]
+def _usage_handler():
+    from langchain_core.callbacks import UsageMetadataCallbackHandler
+
+    return UsageMetadataCallbackHandler()
 
 
-# --------------------------------------------------------------------------- baselines
-class LLMOnlyChecker:
-    name = "llm_only"
+def _tokens(handler) -> int:
+    return sum(v.get("total_tokens", 0) for v in (handler.usage_metadata or {}).values())
 
-    def __init__(self, llm):
-        self.llm = llm
+
+def _structured(model, schema):
+    return model.with_structured_output(schema, method="function_calling")
+
+
+def _finish(res: CheckResult, v: Verdict | dict | None, guard: bool) -> CheckResult:
+    if v is None:
+        return res
+    if isinstance(v, dict):
+        v = Verdict(**v)
+    res.label, res.confidence, res.rationale = v.label, float(v.confidence), v.rationale
+    res.cited = [e for e in (res.registry.get(i) for i in parse_eids(v.evidence_ids)) if e]
+    if guard and res.label != "NOT_ENOUGH_INFO" and not res.cited:
+        res.label, res.downgraded = "NOT_ENOUGH_INFO", True
+    return res
+
+
+MULTILINGUAL_NOTE = ("The claim may be written in Telugu or Hindi. If so, first translate it into English "
+                     "and use English search queries. Always write the rationale in English.")
+
+
+# --------------------------------------------------------------------------- closed book
+class ClosedBookChecker:
+    name = "closed_book"
+
+    def __init__(self, model):
+        self.model = model
 
     def check(self, claim: str) -> CheckResult:
-        t0 = time.perf_counter()
-        out, usage = self.llm.chat_json(_messages(
-            prompts.LLM_ONLY.format(claim=claim, labels=prompts.LABEL_GUIDE)))
-        return CheckResult(claim=claim, label=normalise_label(out.get("label")),
-                           confidence=_conf(out.get("confidence")), rationale=str(out.get("rationale", "")),
-                           usage=usage, latency=time.perf_counter() - t0, method=self.name,
-                           trace=[{"step": "verdict", "output": out}])
+        t0, h = time.perf_counter(), _usage_handler()
+        msgs = [("system", "You are a careful fact-checker for scientific and technical claims. Answer from "
+                           "your own knowledge only. " + LABEL_GUIDE + " " + MULTILINGUAL_NOTE),
+                ("user", f'Claim: "{claim}"\nGive your verdict.')]
+        v = _structured(self.model, Verdict).invoke(msgs, config={"callbacks": [h]})
+        res = CheckResult(claim=claim, method=self.name, model_calls=1)
+        _finish(res, v, guard=False)
+        res.cited = []
+        res.tokens, res.latency = _tokens(h), time.perf_counter() - t0
+        res.trace = [{"step": "verdict", "label": res.label}]
+        return res
 
 
+# --------------------------------------------------------------------------- single-shot RAG
 class SingleRAGChecker:
     name = "single_rag"
 
-    def __init__(self, llm, retriever, top_k: int = 5, grounding_guard: bool = True):
-        self.llm = llm
-        self.retriever = retriever
-        self.top_k = top_k
-        self.guard = grounding_guard
+    def __init__(self, model, tool_name: str, settings, corpus_retriever=None, backends=None):
+        self.model, self.tool_name, self.s = model, tool_name, settings
+        self.retriever, self.backends = corpus_retriever, backends
 
     def check(self, claim: str) -> CheckResult:
-        t0 = time.perf_counter()
-        hits = [p for p, _ in self.retriever.search(claim, self.top_k)]
-        out, usage = self.llm.chat_json(_messages(prompts.SINGLE_RAG.format(
-            claim=claim, evidence=format_evidence(hits), labels=prompts.LABEL_GUIDE)))
-        label = normalise_label(out.get("label"))
-        cited = [hits[i - 1] for i in _ids(out.get("evidence_ids")) if 1 <= i <= len(hits)]
-        downgraded = False
-        if self.guard and label != "NOT_ENOUGH_INFO" and not cited:
-            label, downgraded = "NOT_ENOUGH_INFO", True
-        return CheckResult(claim=claim, label=label, confidence=_conf(out.get("confidence")),
-                           rationale=str(out.get("rationale", "")), cited=cited, pool=hits, usage=usage,
-                           latency=time.perf_counter() - t0, method=self.name, downgraded=downgraded,
-                           trace=[{"step": "retrieve", "query": claim, "hits": [p.pid for p in hits]},
-                                  {"step": "verdict", "output": out}])
+        t0, h = time.perf_counter(), _usage_handler()
+        reg = EvidenceRegistry()
+        src = "corpus" if self.tool_name == "search_scientific_corpus" else self.tool_name.replace("search_", "")
+        tools = {t.name: t for t in make_tools(reg, corpus_retriever=self.retriever, enabled=(src,),
+                                               results_per_tool=5, snippet_chars=self.s.snippet_chars,
+                                               backends=self.backends)}
+        evidence = tools[self.tool_name].invoke({"query": claim})
+        msgs = [("system", "You are a careful fact-checker. Decide using only the evidence given. " + LABEL_GUIDE
+                 + " Cite the evidence ids you rely on. " + MULTILINGUAL_NOTE),
+                ("user", f'Claim: "{claim}"\n\nEvidence:\n{evidence}')]
+        v = _structured(self.model, Verdict).invoke(msgs, config={"callbacks": [h]})
+        res = CheckResult(claim=claim, method=self.name, registry=reg, model_calls=1)
+        _finish(res, v, guard=True)
+        res.tokens, res.latency = _tokens(h), time.perf_counter() - t0
+        res.trace = [{"step": "tool", "tool": self.tool_name, "query": claim, "results": reg.calls[0]["results"]},
+                     {"step": "verdict", "label": res.label}]
+        return res
 
 
-# --------------------------------------------------------------------------- agent
-class EvidenceAgent:
-    """Plan → search → (search again | verdict) loop with an evidence-grounding guard.
+# --------------------------------------------------------------------------- LangChain agent
+AGENT_SYSTEM = """You are an evidence-retrieving fact-checking agent for scientific and technical claims.
 
-    * Planning: the LLM decomposes the claim into sub-questions and keyword queries.
-    * Retrieval: the claim and every query are searched; results are merged into an
-      evidence pool with reciprocal-rank fusion and capped at ``max_pool`` passages.
-    * Reasoning: at each step the LLM sees the pool and either issues a new query for a
-      missing sub-question or returns a verdict citing pool items.
-    * Grounding guard: a SUPPORTS/REFUTES verdict that cites no valid evidence is
-      downgraded to NOT_ENOUGH_INFO, so the agent cannot assert facts it did not retrieve.
-    """
+Use the search tools to collect evidence before deciding:
+- search_scientific_corpus: biomedical / life-science research abstracts
+- search_arxiv: computer science, AI, physics, maths and engineering papers
+- search_wikipedia: entities, history, general encyclopedic facts
+- web_search: anything else, recent facts, technical documentation
+Write short keyword queries (not the full claim). If a search returns nothing useful, rephrase or try
+another tool. Make at most {max_searches} searches in total.
 
-    name = "agent"
+{labels}
+Every SUPPORTS or REFUTES verdict must cite the evidence ids (E1, E2, ...) shown in the tool results.
+{multilingual}
+When you have enough evidence, or after {max_searches} searches, give the final verdict."""
 
-    def __init__(self, llm, retriever, top_k: int = 5, max_steps: int = 4, max_pool: int = 10,
-                 max_queries: int = 3, grounding_guard: bool = True, planning: bool = True,
-                 extra_tools: list | None = None):
-        self.llm = llm
-        self.retriever = retriever
-        self.top_k = top_k
-        self.max_steps = max_steps
-        self.max_pool = max_pool
-        self.max_queries = max_queries
-        self.guard = grounding_guard
-        self.planning = planning
-        self.extra_tools = extra_tools or []  # e.g. live Wikipedia search
 
-    # pool helpers
-    def _search_into(self, query: str, pool: dict[str, list]) -> list[str]:
-        found = []
-        sources = [self.retriever] + self.extra_tools
-        for src in sources:
-            for rank, (p, _) in enumerate(src.search(query, self.top_k)):
-                entry = pool.setdefault(p.pid, [p, 0.0])
-                entry[1] += 1.0 / (60 + rank + 1)
-                found.append(p.pid)
-        return found
+class AgentChecker:
+    """LangChain ``create_agent`` with search tools and structured (cited) verdicts."""
 
-    def _ranked(self, pool: dict[str, list]) -> list[Passage]:
-        ranked = sorted(pool.values(), key=lambda e: -e[1])[: self.max_pool]
-        return [p for p, _ in ranked]
+    def __init__(self, model, settings, *, enabled_tools=("corpus", "wikipedia", "arxiv", "web"),
+                 corpus_retriever=None, decompose: bool = False, backends=None):
+        self.model, self.s = model, settings
+        self.enabled, self.retriever = enabled_tools, corpus_retriever
+        self.decompose, self.backends = decompose, backends
+        self.name = "agent_decomp" if decompose else "agent"
+
+    def _decompose(self, claim: str, h) -> list[str]:
+        msgs = [("system", "Split the claim into 2-4 atomic, self-contained factual sub-claims that together "
+                           "are equivalent to the claim. Write them in English (translate if needed). "
+                           "If the claim is already atomic, return it (in English) as the only sub-claim."),
+                ("user", claim)]
+        out = _structured(self.model, SubClaims).invoke(msgs, config={"callbacks": [h]})
+        return [s for s in (out.sub_claims if out else []) if s.strip()][:4]
 
     def check(self, claim: str) -> CheckResult:
-        t0 = time.perf_counter()
-        usage = Usage()
+        from langchain.agents import create_agent
+        from langchain.agents.middleware import ModelCallLimitMiddleware
+        from langchain.agents.structured_output import ToolStrategy
+
+        t0, h = time.perf_counter(), _usage_handler()
+        reg = EvidenceRegistry()
+        res = CheckResult(claim=claim, method=self.name, registry=reg)
         trace: list[dict] = []
-        pool: dict[str, list] = {}
+        calls = 0
 
-        sub_questions: list[str] = []
-        queries: list[str] = [claim]
-        if self.planning:
-            plan, u = self.llm.chat_json(_messages(prompts.PLAN.format(claim=claim, n=self.max_queries)))
-            usage.add(u)
-            sub_questions = [str(q) for q in plan.get("sub_questions", [])][:5]
-            queries += [str(q) for q in plan.get("queries", []) if str(q).strip()][: self.max_queries]
-            trace.append({"step": "plan", "sub_questions": sub_questions, "queries": queries[1:]})
+        if self.decompose:
+            res.sub_claims = self._decompose(claim, h)
+            calls += 1
+            trace.append({"step": "decompose", "sub_claims": res.sub_claims})
 
-        history: list[str] = []
-        for q in queries:
-            hits = self._search_into(q, pool)
-            history.append(q)
-            trace.append({"step": "search", "query": q, "hits": hits})
+        tools = make_tools(reg, corpus_retriever=self.retriever, enabled=self.enabled,
+                           results_per_tool=self.s.results_per_tool, snippet_chars=self.s.snippet_chars,
+                           backends=self.backends)
+        max_searches = max(1, self.s.max_model_calls - 1)
+        system = AGENT_SYSTEM.format(max_searches=max_searches, labels=LABEL_GUIDE, multilingual=MULTILINGUAL_NOTE)
+        agent = create_agent(model=self.model, tools=tools, system_prompt=system,
+                             response_format=ToolStrategy(Verdict),
+                             middleware=[ModelCallLimitMiddleware(run_limit=self.s.max_model_calls,
+                                                                  exit_behavior="end")])
+        user = f'Claim: "{claim}"'
+        if res.sub_claims:
+            user += "\n\nVerify each sub-claim, then decide on the whole claim:\n" + "\n".join(
+                f"{i}. {s}" for i, s in enumerate(res.sub_claims, 1))
+        out = agent.invoke({"messages": [{"role": "user", "content": user}]},
+                           config={"callbacks": [h], "recursion_limit": 4 * self.s.max_model_calls + 4})
 
-        result_out: dict = {}
-        evidence: list[Passage] = self._ranked(pool)
-        for step in range(1, self.max_steps + 1):
-            evidence = self._ranked(pool)
-            last = step == self.max_steps
-            msg = prompts.AGENT_STEP.format(
-                claim=claim,
-                sub_questions="\n".join(f"- {q}" for q in sub_questions) or "- (decide yourself)",
-                history="; ".join(f'"{h}"' for h in history),
-                evidence=format_evidence(evidence), labels=prompts.LABEL_GUIDE,
-                force=prompts.FORCE_VERDICT if last else "")
-            out, u = self.llm.chat_json(_messages(msg))
-            usage.add(u)
-            action = str(out.get("action", "verdict")).lower()
-            query = str(out.get("query", "")).strip()
-            if action == "search" and not last and query and query.lower() not in (h.lower() for h in history):
-                hits = self._search_into(query, pool)
-                history.append(query)
-                trace.append({"step": "search", "query": query, "reason": out.get("reason", ""), "hits": hits})
-                continue
-            result_out = out
-            break
+        for m in out.get("messages", []):
+            if getattr(m, "type", "") == "ai":
+                calls += 1
+                for tc in getattr(m, "tool_calls", None) or []:
+                    if tc["name"] != "Verdict":
+                        trace.append({"step": "tool", "tool": tc["name"], "query": tc["args"].get("query", "")})
+        # attach the evidence ids each search returned (in call order)
+        tool_steps = [t for t in trace if t["step"] == "tool"]
+        for t, c in zip(tool_steps, reg.calls):
+            t["results"] = c["results"]
 
-        label = normalise_label(result_out.get("label"))
-        cited = [evidence[i - 1] for i in _ids(result_out.get("evidence_ids")) if 1 <= i <= len(evidence)]
-        downgraded = False
-        if self.guard and label != "NOT_ENOUGH_INFO" and not cited:
-            label, downgraded = "NOT_ENOUGH_INFO", True
-        trace.append({"step": "verdict", "output": result_out, "downgraded": downgraded})
-        return CheckResult(claim=claim, label=label, confidence=_conf(result_out.get("confidence")),
-                           rationale=str(result_out.get("rationale", "")), cited=cited, pool=evidence,
-                           trace=trace, usage=usage, latency=time.perf_counter() - t0, method=self.name,
-                           downgraded=downgraded)
+        verdict = out.get("structured_response")
+        if verdict is None:  # call limit reached before a verdict: one final call over the collected evidence
+            res.hit_call_limit = True
+            ev = "\n".join(f"[{e.eid}] ({e.source}) {e.title}: {e.text[:self.s.snippet_chars]}" for e in reg.items)
+            msgs = [("system", "Give the final fact-checking verdict using only this evidence. " + LABEL_GUIDE
+                     + " Cite evidence ids."), ("user", f'Claim: "{claim}"\n\nEvidence:\n{ev or "(none)"}')]
+            verdict = _structured(self.model, Verdict).invoke(msgs, config={"callbacks": [h]})
+            calls += 1
+        _finish(res, verdict, guard=True)
+        trace.append({"step": "verdict", "label": res.label, "downgraded": res.downgraded})
+        res.trace, res.model_calls = trace, calls
+        res.tokens, res.latency = _tokens(h), time.perf_counter() - t0
+        return res
 
 
-def build_checker(method: str, llm, retriever=None, **kw):
-    if method == "llm_only":
-        return LLMOnlyChecker(llm)
+METHODS = {
+    "closed_book": "Closed-book LLM",
+    "single_rag": "Single-shot RAG",
+    "agent": "Tool-augmented agent",
+    "agent_decomp": "Agent + claim decomposition",
+}
+
+
+def build_checker(method: str, model, settings, dataset: str = "scifact", corpus_retriever=None,
+                  enabled_tools=None, backends=None):
+    from .tools import tools_for_dataset
+
+    enabled = enabled_tools or tools_for_dataset(dataset)
+    if method == "closed_book":
+        return ClosedBookChecker(model)
     if method == "single_rag":
-        return SingleRAGChecker(llm, retriever, top_k=kw.get("top_k", 5))
-    if method == "agent":
-        return EvidenceAgent(llm, retriever, **kw)
-    if method == "agent_no_plan":
-        a = EvidenceAgent(llm, retriever, planning=False, **kw)
-        a.name = "agent_no_plan"
-        return a
+        tool = "search_scientific_corpus" if (dataset == "scifact" and corpus_retriever is not None) \
+            else "search_wikipedia"
+        return SingleRAGChecker(model, tool, settings, corpus_retriever, backends)
+    if method in ("agent", "agent_decomp"):
+        return AgentChecker(model, settings, enabled_tools=enabled, corpus_retriever=corpus_retriever,
+                            decompose=method == "agent_decomp", backends=backends)
     raise ValueError(f"Unknown method '{method}'")

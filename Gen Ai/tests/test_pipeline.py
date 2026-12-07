@@ -1,99 +1,123 @@
-"""Unit tests. They use a scripted LLM, so they run offline without an API key."""
+"""Offline tests: a local mock of an OpenAI-compatible API drives the real LangChain code paths."""
+import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import pytest
 
-from factcheck.data import Passage, stratified_sample, Claim
-from factcheck.llm import ScriptedLLM, parse_json
-from factcheck.metrics import citation_precision, classification_report, evidence_recall
-from factcheck.pipelines import EvidenceAgent, LLMOnlyChecker, SingleRAGChecker, normalise_label
-from factcheck.retrieval import BM25Retriever, HybridRetriever, TfidfRetriever
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 
-CORPUS = [
-    Passage("Polar bear:1", "Polar bear", "The polar bear is classified as a vulnerable species because of sea ice loss."),
-    Passage("Sea ice:3", "Sea ice", "Arctic sea ice extent has declined sharply since satellite records began in 1979."),
-    Passage("Volcano:7", "Volcano", "Volcanoes emit roughly 0.3 to 0.4 gigatonnes of carbon dioxide per year."),
-    Passage("Fossil fuel:2", "Fossil fuel", "Human fossil fuel burning emits about 35 gigatonnes of carbon dioxide per year."),
-    Passage("Coral:5", "Coral reef", "Coral bleaching is caused by rising ocean temperatures."),
+import mock_openai  # noqa: E402
+from factcheck.config import Settings  # noqa: E402
+from factcheck.datasets import Claim, Doc, normalise_wiki_title, stratified_sample  # noqa: E402
+from factcheck.llm import build_chat_model, is_daily_limit  # noqa: E402
+from factcheck.metrics import classification_report, recall_at_k  # noqa: E402
+from factcheck.pipelines import build_checker  # noqa: E402
+from factcheck.retrieval import BM25Retriever  # noqa: E402
+from factcheck.tools import EvidenceRegistry, make_tools, parse_eids  # noqa: E402
+
+DOCS = [
+    Doc("sf:1", "Vitamin D and birth weight", "Maternal vitamin D deficiency is associated with lower birth weight."),
+    Doc("sf:2", "ALDH1 in breast cancer", "ALDH1 expression predicts poor prognosis in breast cancer."),
+    Doc("sf:3", "Brown fat", "Cold exposure induces browning of subcutaneous white adipose tissue."),
 ]
+FAKE = {
+    "wikipedia": lambda q, n: [{"title": "Eiffel Tower", "text": "The Eiffel Tower is in Paris, France.",
+                                "url": "https://en.wikipedia.org/wiki/Eiffel_Tower"}],
+    "arxiv": lambda q, n: [{"id": "1706.03762v7", "title": "Attention Is All You Need", "year": 2017,
+                            "text": "We propose the Transformer.", "url": "http://arxiv.org/abs/1706.03762v7"}],
+    "web": lambda q, n: [{"title": "Example", "text": "A web page.", "url": "https://example.org/a"}],
+}
 
 
-def test_bm25_finds_topical_passage():
-    r = BM25Retriever(CORPUS)
-    top = r.search("volcanoes carbon dioxide emissions", 2)
-    assert top[0][0].pid == "Volcano:7"
+@pytest.fixture(scope="module")
+def model():
+    srv, url = mock_openai.start()
+    os.environ["LLM_BASE_URL"] = url
+    s = Settings(provider="ollama", model="mock")
+    yield build_chat_model(s), s
+    srv.shutdown()
+    os.environ.pop("LLM_BASE_URL", None)
 
 
-def test_tfidf_and_hybrid():
-    hy = HybridRetriever([BM25Retriever(CORPUS), TfidfRetriever(CORPUS)])
-    pids = [p.pid for p, _ in hy.search("arctic sea ice decline", 3)]
-    assert "Sea ice:3" in pids
+def test_registry_dedup_and_ids():
+    reg = EvidenceRegistry()
+    a = reg.add("web", "web:x", "t", "x")
+    b = reg.add("web", "web:x", "t", "x")
+    c = reg.add("arxiv", "arxiv:1", "t", "y")
+    assert a.eid == b.eid == "E1" and c.eid == "E2" and reg.refs("arxiv") == ["arxiv:1"]
+    assert parse_eids(["E1", "[E2]", 3]) == ["E1", "E2", "E3"] and parse_eids("E1 and E4") == ["E1", "E4"]
 
 
-def test_parse_json_variants():
-    assert parse_json('```json\n{"label": "REFUTES"}\n```')["label"] == "REFUTES"
-    assert parse_json('Sure! {"a": {"b": 1}} done')["a"]["b"] == 1
-    assert parse_json('<think>hmm {x}</think>{"ok": true}')["ok"] is True
+def test_tools_register_evidence():
+    reg = EvidenceRegistry()
+    tools = {t.name: t for t in make_tools(reg, corpus_retriever=BM25Retriever(DOCS), backends=FAKE)}
+    assert set(tools) == {"search_scientific_corpus", "search_wikipedia", "search_arxiv", "web_search"}
+    out = tools["search_scientific_corpus"].invoke({"query": "vitamin D birth weight"})
+    assert "[E1]" in out and reg.items[0].ref == "sf:1"
+    tools["search_wikipedia"].invoke({"query": "Eiffel"})
+    assert "wiki:eiffel tower" in reg.refs("wikipedia")
 
 
-def test_label_normalisation():
-    assert normalise_label("Supported") == "SUPPORTS"
-    assert normalise_label("false") == "REFUTES"
-    assert normalise_label("not enough info") == "NOT_ENOUGH_INFO"
-    assert normalise_label("banana") == "NOT_ENOUGH_INFO"
+def test_closed_book(model):
+    m, s = model
+    res = build_checker("closed_book", m, s).check("Vitamin D deficiency lowers birth weight")
+    assert res.label == "SUPPORTS" and res.cited == [] and res.model_calls == 1 and res.tokens == 120
 
 
-def test_llm_only():
-    llm = ScriptedLLM([{"label": "REFUTES", "confidence": 0.9, "rationale": "x"}])
-    res = LLMOnlyChecker(llm).check("Volcanoes emit more CO2 than humans")
-    assert res.label == "REFUTES" and res.cited == []
+def test_single_rag_cites_corpus(model):
+    m, s = model
+    res = build_checker("single_rag", m, s, "scifact", BM25Retriever(DOCS)).check("vitamin D birth weight")
+    assert res.label == "SUPPORTS" and res.cited and res.cited[0].ref == "sf:1"
 
 
-def test_single_rag_guard_downgrades_uncited_verdict():
-    llm = ScriptedLLM([{"label": "SUPPORTS", "confidence": 0.8, "evidence_ids": []}])
-    res = SingleRAGChecker(llm, BM25Retriever(CORPUS), top_k=3).check("polar bears are vulnerable")
+def test_guard_downgrades_uncited(model):
+    m, s = model
+    res = build_checker("single_rag", m, s, "scifact", BM25Retriever(DOCS)).check("NOCITE vitamin D")
     assert res.label == "NOT_ENOUGH_INFO" and res.downgraded
 
 
-def test_agent_plans_searches_and_cites():
-    llm = ScriptedLLM([
-        {"sub_questions": ["How much CO2 do volcanoes emit?", "How much CO2 do humans emit?"],
-         "queries": ["volcano carbon dioxide gigatonnes", "fossil fuel emissions"]},
-        {"action": "search", "query": "human carbon dioxide per year", "reason": "need human total"},
-        {"action": "verdict", "label": "REFUTES", "confidence": 0.95, "evidence_ids": [1, 2],
-         "rationale": "Humans emit ~100x more."},
-    ])
-    agent = EvidenceAgent(llm, BM25Retriever(CORPUS), top_k=2, max_steps=4)
-    res = agent.check("Volcanoes emit more carbon dioxide than humans do")
-    assert res.label == "REFUTES"
-    assert {p.pid for p in res.cited} <= {p.pid for p in res.pool}
-    assert {"Volcano:7", "Fossil fuel:2"} <= {p.pid for p in res.pool}
-    steps = [t["step"] for t in res.trace]
-    assert steps[0] == "plan" and steps[-1] == "verdict" and steps.count("search") == 4
-    assert res.usage.calls == 3
+def test_agent_uses_tools_and_cites(model):
+    m, s = model
+    res = build_checker("agent", m, s, "scifact", BM25Retriever(DOCS), backends=FAKE).check("brown fat cold")
+    tools_used = [t["tool"] for t in res.trace if t["step"] == "tool"]
+    assert tools_used == ["search_scientific_corpus", "search_wikipedia"]
+    assert res.label == "REFUTES" and [e.eid for e in res.cited] == ["E1"]
+    assert res.model_calls == 3 and not res.hit_call_limit
 
 
-def test_agent_forces_verdict_on_last_step():
-    llm = ScriptedLLM([{"sub_questions": [], "queries": []}] +
-                      [{"action": "search", "query": f"q{i}"} for i in range(10)])
-    res = EvidenceAgent(llm, BM25Retriever(CORPUS), max_steps=2).check("coral bleaching")
-    # plan + 2 steps; the last step is forced to a verdict and the reply had no label -> NEI
-    assert res.usage.calls == 3 and res.label == "NOT_ENOUGH_INFO"
+def test_agent_with_decomposition(model):
+    m, s = model
+    res = build_checker("agent_decomp", m, s, "fever", backends=FAKE).check("The Eiffel Tower is in Berlin")
+    assert res.sub_claims == ["sub-claim one", "sub-claim two"]
+    assert res.trace[0]["step"] == "decompose" and res.model_calls == 4
 
 
-def test_metrics():
+def test_agent_call_limit_falls_back_to_final_verdict(model):
+    m, _ = model
+    s = Settings(provider="ollama", model="mock", max_model_calls=3)
+    res = build_checker("agent", m, s, "fever", backends=FAKE).check("LOOP claim")
+    assert res.hit_call_limit and res.label in ("SUPPORTS", "REFUTES", "NOT_ENOUGH_INFO")
+    assert len([t for t in res.trace if t["step"] == "tool"]) == 3
+
+
+def test_metrics_and_recall():
     rep = classification_report(["SUPPORTS", "REFUTES", "NOT_ENOUGH_INFO", "SUPPORTS"],
                                 ["SUPPORTS", "SUPPORTS", "NOT_ENOUGH_INFO", "SUPPORTS"])
-    assert rep["accuracy"] == 0.75
-    assert abs(rep["per_class"]["SUPPORTS"]["f1"] - 0.8) < 1e-9
-    assert evidence_recall([["a", "b"], []], [["a", "x"], ["y"]]) == 0.5
-    assert citation_precision([["a"]], [["a", "z"]]) == 0.5
+    assert rep["accuracy"] == 0.75 and abs(rep["per_class"]["SUPPORTS"]["f1"] - 0.8) < 1e-9
+    assert recall_at_k([["a", "b"], []], [["x", "a", "b"], ["y"]], 2) == 0.5
+    assert recall_at_k([["a", "b"]], [["x", "a", "b"]], 3) == 1.0
 
 
-def test_stratified_sample_balanced_and_deterministic():
-    claims = [Claim(str(i), f"c{i}", lab) for i, lab in
+def test_wiki_title_normalisation_and_sampling():
+    assert normalise_wiki_title("Colin_Kaepernick_-LRB-quarterback-RRB-") == "colin kaepernick (quarterback)"
+    claims = [Claim(str(i), f"c{i}", lab, "x") for i, lab in
               enumerate(["SUPPORTS", "REFUTES", "NOT_ENOUGH_INFO"] * 10)]
-    a = stratified_sample(claims, 4, seed=1)
-    b = stratified_sample(claims, 4, seed=1)
-    assert [c.cid for c in a] == [c.cid for c in b] and len(a) == 12
+    assert [c.cid for c in stratified_sample(claims, 4, 1)] == [c.cid for c in stratified_sample(claims, 4, 1)]
+
+
+def test_daily_limit_detection():
+    assert is_daily_limit(Exception("Error 429: Rate limit reached ... tokens per day (TPD)"))
+    assert not is_daily_limit(Exception("Rate limit reached on tokens per minute (TPM)"))

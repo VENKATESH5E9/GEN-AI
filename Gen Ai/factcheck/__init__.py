@@ -1,17 +1,17 @@
-"""Evidence-Retrieving LLM Agents for Automated Fact-Checking.
+"""Evidence-Retrieving LLM Agents for Automated Fact-Checking of Scientific and Technical Claims.
 
 Package layout
 --------------
-config     – runtime settings (LLM provider, model, retrieval parameters)
-data       – Climate-FEVER download, corpus construction and claim sampling
-retrieval  – BM25 / TF-IDF / optional dense retrieval with rank fusion
-llm        – OpenAI-compatible chat client with retries, JSON parsing and caching
-prompts    – prompt templates for every pipeline
-pipelines  – LLM-only baseline, single-shot RAG and the evidence-retrieving agent
-wiki       – optional live Wikipedia search tool (used only in the app)
-metrics    – accuracy, macro-F1, evidence recall and citation precision
+config     – runtime settings (LLM provider, model, limits)
+datasets   – SciFact and FEVER loaders (download, corpus, balanced sampling)
+retrieval  – BM25 / TF-IDF retrieval over a local corpus
+tools      – LangChain tools: scientific corpus, Wikipedia, arXiv, web search + evidence registry
+llm        – LangChain chat-model factory (OpenAI-compatible: Groq, Gemini, OpenAI, Ollama)
+pipelines  – closed-book LLM, single-shot RAG, tool-augmented agent (with/without claim decomposition)
+multilingual – Telugu / Hindi claim translation for the multilingual experiments
+metrics    – accuracy, macro-F1, evidence recall@k
 """
 
 LABELS = ("SUPPORTS", "REFUTES", "NOT_ENOUGH_INFO")
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"
