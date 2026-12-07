@@ -1,0 +1,341 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+% ---------------------------------------------------------------------------
+% Values marked \pending{} are produced by `python evaluate.py` in the project
+% repository and must be filled in from results/summary_main.md before submission.
+\newcommand{\pending}[1][--]{\textcolor{red}{#1}}
+% ---------------------------------------------------------------------------
+
+\begin{document}
+
+\title{Evidence-Retrieving LLM Agents for Automated Fact-Checking:\\
+Planned Multi-Query Retrieval with Grounded Verdicts}
+
+\author{\IEEEauthorblockN{K. Venkatesh}
+\IEEEauthorblockA{\textit{M.Tech. (Artificial Intelligence and Robotics)} \\
+\textit{Department and Institution Name}\\
+City, India \\
+email@example.com}
+\and
+\IEEEauthorblockN{Ramakrishna Kolikipogu}
+\IEEEauthorblockA{\textit{Department and Institution Name}\\
+City, India \\
+email@example.com}
+}
+
+\maketitle
+
+\begin{abstract}
+Large language models (LLMs) can judge the truth of a claim fluently, but their verdicts are often
+unsupported by verifiable sources, and a single retrieval step with the claim as the query frequently
+fails to surface the evidence a verdict needs. We present an evidence-retrieving LLM agent for automated
+fact-checking that (i) decomposes a claim into factual sub-questions and search queries, (ii) gathers
+evidence from a sentence-level corpus through repeated, LLM-directed searches whose results are merged by
+reciprocal rank fusion, and (iii) returns a three-way verdict (\textsc{Supports}, \textsc{Refutes},
+\textsc{Not Enough Info}) that must cite retrieved sentences, enforced by a lightweight grounding guard.
+The system is implemented as an open-source web application with interchangeable LLM back-ends and is
+evaluated on Climate-FEVER, a benchmark of real-world climate claims with expert-annotated Wikipedia
+evidence. A retrieval study over 907 claims shows that a single BM25 search with the claim as query
+retrieves at least one gold evidence sentence in the top five for only 49.7\% of claims, which motivates
+multi-query evidence gathering. We compare the agent with a closed-book LLM and single-shot
+retrieval-augmented generation (RAG) on a balanced claim sample using accuracy, macro-F1, evidence recall,
+citation precision, cost and latency.
+\end{abstract}
+
+\begin{IEEEkeywords}
+automated fact-checking, large language models, retrieval-augmented generation, LLM agents, claim
+verification, Climate-FEVER
+\end{IEEEkeywords}
+
+% ===========================================================================
+\section{Introduction}
+Misinformation spreads faster than professional fact-checkers can respond, which has motivated
+substantial research on automating parts of the fact-checking pipeline: detecting check-worthy claims,
+retrieving evidence and predicting a verdict~\cite{guo2022survey,nakov2021automated}. Benchmarks such as
+FEVER~\cite{thorne2018fever}, SciFact~\cite{wadden2020scifact} and Climate-FEVER~\cite{diggelmann2020climate}
+frame the core task as claim verification: given a claim and a knowledge source, decide whether the
+evidence supports or refutes it, or whether it is insufficient.
+
+LLMs have changed how such systems can be built. Prompted LLMs can classify claims without
+task-specific training, but used in a closed-book way they rely on parametric knowledge that may be
+outdated or wrong, and they may hallucinate justifications~\cite{ji2023survey}. Retrieval-augmented
+generation (RAG)~\cite{lewis2020rag,gao2023ragsurvey} grounds the model in retrieved text, yet the typical
+single-shot design, which retrieves once using the claim as the query, assumes that the claim's wording is
+a good search query. Real-world claims are often vague, rhetorical or compositional
+(e.g.\ ``volcanoes emit more CO$_2$ than humans''), and the evidence needed to check them is spread over
+several facts.
+
+Agentic approaches that interleave reasoning with tool use, such as ReAct~\cite{yao2023react}, Self-Ask
+\cite{press2023selfask} and IRCoT~\cite{trivedi2023ircot}, address multi-hop information needs by letting
+the model issue its own queries. This paper applies that idea to claim verification and adds an explicit
+requirement that verdicts be grounded in cited evidence. Our contributions are:
+\begin{enumerate}
+\item An \emph{evidence-retrieving fact-checking agent} that plans sub-questions and queries, gathers
+evidence over several LLM-directed search steps with rank-fused pooling, and issues a verdict that cites
+specific evidence sentences.
+\item A \emph{grounding guard} that converts any \textsc{Supports}/\textsc{Refutes} verdict without valid
+citations into \textsc{Not Enough Info}, so that every positive verdict can be traced to a source.
+\item An \emph{open-source application} (Streamlit) with interchangeable LLM providers, an inspectable agent
+trace, side-by-side comparison with baselines, and a reproducible, resumable evaluation harness.
+\item An \emph{empirical study} on Climate-FEVER covering retrieval quality and end-to-end verification
+against closed-book and single-shot RAG baselines, including evidence recall, citation precision, cost
+and latency.
+\end{enumerate}
+
+% ===========================================================================
+\section{Related Work}
+\textbf{Claim verification.} Early work framed fact-checking as a classification task over claims and
+metadata~\cite{vlachos2014fact,wang2017liar}. FEVER~\cite{thorne2018fever} introduced large-scale
+verification against Wikipedia with a retrieve-then-verify pipeline that became the dominant
+architecture. Domain datasets followed, including SciFact for scientific claims~\cite{wadden2020scifact}
+and Climate-FEVER for climate claims collected from the web~\cite{diggelmann2020climate}, the latter being
+markedly harder because real claims are less templated than synthetic ones. Guo et al.~\cite{guo2022survey}
+survey the field.
+
+\textbf{Retrieval.} Sparse retrieval with BM25~\cite{robertson2009bm25} remains a strong baseline, and dense
+retrieval with bi-encoders~\cite{karpukhin2020dpr} captures paraphrase. Reciprocal rank fusion
+(RRF)~\cite{cormack2009rrf} is a simple and robust way to combine ranked lists, which we use both for hybrid
+retrieval and for pooling results across queries.
+
+\textbf{LLMs for factuality.} RAG~\cite{lewis2020rag} conditions generation on retrieved passages; Self-RAG
+\cite{asai2024selfrag} trains a model to decide when to retrieve and to critique its output. For
+fact-checking, ProgramFC~\cite{pan2023programfc} decomposes complex claims into reasoning programs,
+FacTool~\cite{chern2023factool} uses tool-augmented LLMs to verify generated text, and
+FActScore~\cite{min2023factscore} and SAFE~\cite{wei2024longform} score the factual precision of long-form
+generations with retrieval and search. Our agent combines claim decomposition with ReAct-style
+iterative retrieval~\cite{yao2023react}, but targets three-way verdicts over a fixed corpus and enforces
+citation-level grounding.
+
+% ===========================================================================
+\section{Task and Data}
+\textbf{Task.} Given a claim $c$ and a corpus $\mathcal{D}$ of evidence sentences, a system outputs a label
+$y\in\{\textsc{Sup},\textsc{Ref},\textsc{Nei}\}$ and a set of cited sentences $C\subseteq\mathcal{D}$.
+
+\textbf{Dataset.} Climate-FEVER~\cite{diggelmann2020climate} contains 1,535 real-world claims, each paired
+with five Wikipedia sentences that annotators labelled as supporting, refuting or not giving enough
+information about the claim. Claim-level labels are \textsc{Supports} (654), \textsc{Refutes} (253),
+\textsc{Not Enough Info} (474) and \textsc{Disputed} (154). We exclude \textsc{Disputed} claims to obtain
+a three-way task (1,381 claims).
+
+\textbf{Retrieval corpus.} Rather than giving each claim its own five sentences, we pool the evidence
+sentences of \emph{all} claims into one corpus and de-duplicate them by identifier, giving
+$|\mathcal{D}|=5{,}240$ sentences from Wikipedia articles. Each system must therefore find the relevant
+sentences among thousands of on-topic distractors. For a claim, the \emph{gold evidence} is the set of its
+sentences annotated \textsc{Supports} or \textsc{Refutes}; 907 of the 1,381 claims have at least one.
+
+% ===========================================================================
+\section{Method}
+Fig.~\ref{fig:arch} shows the architecture. All LLM calls request a single JSON object, which makes the
+agent's actions machine-readable and the pipeline provider-independent.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/architecture.pdf}
+\caption{Architecture of the evidence-retrieving fact-checking agent.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Planning}
+The planner prompt asks the LLM to break $c$ into the factual sub-questions that must be resolved and to
+write at most $n=3$ keyword queries $q_1,\dots,q_n$, using specific scientific terms rather than the
+claim's wording. The claim itself is always kept as query $q_0$.
+
+\subsection{Retrieval and Evidence Pooling}
+Each query is issued to a retriever $R$ (BM25 by default; a hybrid of BM25 and a dense encoder fused by
+RRF is available). The article title is indexed together with each sentence. Results from all queries are
+merged into an evidence pool with reciprocal-rank scores,
+\begin{equation}
+s(d)=\sum_{q\in Q}\frac{\mathbb{1}[d\in R_k(q)]}{\kappa+\operatorname{rank}_q(d)},\qquad \kappa=60,
+\end{equation}
+where $Q$ is the set of queries issued so far and $R_k(q)$ the top-$k$ results of $q$. The pool shown to the
+LLM is the $m$ highest-scoring sentences ($k=5$, $m=10$). Sentences retrieved by several queries therefore
+rise to the top, while each query still contributes its best hits.
+
+\subsection{Iterative Reasoning}
+At each step the reasoner receives the claim, the sub-questions, the queries already issued and the
+numbered pool, and chooses one action: \texttt{search} with a new query aimed at an unresolved
+sub-question, or \texttt{verdict} with a label, a confidence, the numbers of the evidence it relies on
+and a short rationale. Repeated queries are ignored, and at the last step ($T=4$) the verdict is forced
+(Algorithm~\ref{alg:agent}).
+
+\subsection{Grounding Guard}
+If the verdict is \textsc{Sup} or \textsc{Ref} but cites no valid pool item, the guard replaces it with
+\textsc{Nei}. The guard costs nothing at inference time and guarantees that every positive verdict is
+accompanied by at least one retrieved sentence that a user can inspect.
+
+\begin{algorithm}[t]
+\caption{Evidence-retrieving fact-checking agent}\label{alg:agent}
+\begin{algorithmic}[1]
+\Require claim $c$, retriever $R$, LLM $M$, steps $T$, pool size $m$
+\State $(S, q_{1..n}) \gets M_{\text{plan}}(c)$ \Comment{sub-questions, queries}
+\State $Q \gets \{c, q_1,\dots,q_n\}$; $\mathcal{E}\gets\text{RRF}(\{R_k(q)\}_{q\in Q})$
+\For{$t=1$ \textbf{to} $T$}
+  \State $a \gets M_{\text{step}}(c, S, Q, \text{top}_m(\mathcal{E}), \text{force}=[t=T])$
+  \If{$a.\text{action}=\texttt{search}$ \textbf{and} $a.q\notin Q$ \textbf{and} $t<T$}
+     \State $Q\gets Q\cup\{a.q\}$; update $\mathcal{E}$ with $R_k(a.q)$
+  \Else
+     \State \textbf{break}
+  \EndIf
+\EndFor
+\State $C \gets$ pool items cited by $a$
+\If{$a.\text{label}\neq\textsc{Nei}$ \textbf{and} $C=\emptyset$} $a.\text{label}\gets\textsc{Nei}$ \EndIf
+\State \Return $a.\text{label}$, $C$, $a.\text{rationale}$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Baselines}
+\textbf{LLM only} classifies the claim from parametric knowledge in one call. \textbf{Single-shot RAG}
+retrieves the top-$k$ sentences with the claim as the query and asks for a cited verdict in one call; it
+uses the same grounding guard so that the comparison isolates planning and iterative retrieval.
+
+\subsection{Implementation}
+The system is written in Python. A single OpenAI-compatible client serves Groq, Google Gemini, OpenAI and
+local Ollama models; requests use JSON mode, temperature~0, exponential back-off on rate limits and a
+content-addressed cache, so interrupted evaluations resume without repeating calls. BM25 uses
+\texttt{rank\_bm25} ($k_1=1.5$, $b=0.75$) with stop-word removal. The Streamlit interface displays the
+verdict, cited sentences, the full agent trace (plan, queries, hits), latency, call and token counts, and
+can run the three methods side by side. An optional live Wikipedia tool lets the agent search beyond the
+corpus in interactive use; it is disabled in all experiments.
+
+% ===========================================================================
+\section{Experimental Setup}
+\textbf{Sample.} Because evaluation is bounded by API quotas, we use a balanced sample of 15 claims per
+label (45 claims) drawn with a fixed seed (42) from the 1,381 non-disputed claims; the retrieval study
+uses all 907 claims with gold evidence.
+
+\textbf{Model.} Experiments use \texttt{openai/gpt-oss-20b}~\cite{openai2025gptoss}, an open-weight
+reasoning model, served by Groq with low reasoning effort and temperature~0.
+
+\textbf{Metrics.} We report accuracy and macro-F1 over the three labels, and per-class F1. For the
+retrieval-based methods we report \emph{evidence recall}, the mean fraction of a claim's gold sentences
+present in the final evidence pool, and \emph{citation precision}, the fraction of cited sentences that
+are gold evidence for the claim. Citation precision is a lower bound, because a sentence annotated for a
+different claim may also be relevant. We also report LLM calls, tokens and wall-clock latency per claim.
+
+% ===========================================================================
+\section{Results}
+\subsection{How Hard Is Evidence Retrieval?}
+Table~\ref{tab:retrieval} and Fig.~\ref{fig:retrieval} report gold-evidence retrieval with the claim text as
+the only query, over all 907 claims with gold evidence. BM25 outperforms TF-IDF at every cut-off and answers a
+query in about 6\,ms. Nevertheless, a single search is far from sufficient: with five passages, BM25 finds
+31.5\% of gold sentences and at least one gold sentence for only 49.7\% of claims; even with twenty passages
+the hit rate reaches 68.8\%. For roughly half of the claims, single-shot RAG with $k=5$ therefore reasons
+without any of the evidence annotators judged decisive, which is the gap that planned, multi-query search
+is designed to close.
+
+\begin{table}[t]
+\caption{Gold-evidence retrieval with the claim as query (907 claims, 5,240-sentence corpus). Recall: share of
+gold sentences retrieved; Hit: share of claims with $\geq$1 gold sentence retrieved (\%).}
+\label{tab:retrieval}
+\centering
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccccccc}
+\toprule
+ & \multicolumn{4}{c}{Recall@$k$} & \multicolumn{2}{c}{Hit@$k$} & ms/ \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-7}
+Retriever & 1 & 5 & 10 & 20 & 5 & 10 & query\\
+\midrule
+TF-IDF & 9.3 & 26.8 & 36.2 & 47.2 & 42.9 & 53.3 & 1.1\\
+BM25 & \textbf{11.2} & \textbf{31.5} & \textbf{42.7} & \textbf{52.4} & \textbf{49.7} & \textbf{59.8} & 6.0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\columnwidth]{figures/retrieval_recall.png}
+\caption{Recall and hit rate of gold evidence as a function of $k$.}
+\label{fig:retrieval}
+\end{figure}
+
+\subsection{End-to-End Fact-Checking}
+Table~\ref{tab:main} compares the three methods on the balanced sample.
+\pending[\textbf{[To be completed from results/summary\_main.md: describe which method is most accurate,
+the per-class F1 pattern, how much evidence recall the agent gains over single-shot RAG, and the cost in
+calls, tokens and latency.]}]
+
+\begin{table*}[t]
+\caption{Fact-checking results on 45 balanced Climate-FEVER claims with \texttt{gpt-oss-20b} (\%; cost per claim).}
+\label{tab:main}
+\centering
+\begin{tabular}{lcccccccccc}
+\toprule
+Method & Acc. & Macro-F1 & F1$_{\textsc{Sup}}$ & F1$_{\textsc{Ref}}$ & F1$_{\textsc{Nei}}$ & Evid.\ recall & Cit.\ prec. & Calls & Tokens & Latency (s)\\
+\midrule
+LLM only & \pending & \pending & \pending & \pending & \pending & -- & -- & 1.0 & \pending & \pending\\
+Single-shot RAG & \pending & \pending & \pending & \pending & \pending & \pending & \pending & 1.0 & \pending & \pending\\
+Agent (ours) & \pending & \pending & \pending & \pending & \pending & \pending & \pending & \pending & \pending & \pending\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Error Analysis and Interpretability}
+\pending[\textbf{[To be completed from the confusion matrices in results/figures/confusion\_main.png and
+two example traces from the app.]}]
+Because every verdict of the retrieval-based methods is linked to cited sentences and, for the agent, to
+the sequence of queries that produced them, errors can be attributed to a specific stage: a missing
+sub-question in the plan, a query that retrieved nothing relevant, or a misreading of retrieved evidence.
+
+% ===========================================================================
+\section{Discussion and Limitations}
+\textbf{Corpus.} Pooling the evidence of all claims yields a corpus that is smaller and more on-topic than
+open Wikipedia. This makes retrieval harder than per-claim evidence but easier than open-web search, and
+it makes citation precision a lower bound.
+
+\textbf{Labels.} Climate-FEVER claim labels aggregate sentence-level judgements, and the boundary between
+\textsc{Refutes} and \textsc{Not Enough Info} is often subtle. \textsc{Disputed} claims were excluded.
+
+\textbf{Sample size and contamination.} Results on 45 claims carry wide confidence intervals, and the
+dataset (2020) predates the model's training cutoff, so closed-book performance may be inflated by
+memorisation. The evaluation harness supports larger samples and other models without code changes.
+
+\textbf{Cost.} The agent makes several LLM calls per claim; its additional accuracy and evidence must be
+weighed against higher latency and token use.
+
+% ===========================================================================
+\section{Conclusion}
+We presented an evidence-retrieving LLM agent for automated fact-checking that plans sub-questions,
+gathers evidence through iterative, rank-fused searches and returns verdicts grounded in cited sentences,
+together with an open-source application and evaluation harness. A retrieval study on Climate-FEVER showed
+that single claim-as-query retrieval misses all gold evidence for about half of the claims, motivating
+multi-query evidence gathering. Future work includes hybrid dense--sparse retrieval, open-web search with
+source-reliability scoring, calibrated confidence and evaluation on larger samples and additional
+benchmarks.
+
+% ===========================================================================
+\begin{thebibliography}{00}
+\bibitem{guo2022survey} Z. Guo, M. Schlichtkrull, and A. Vlachos, ``A survey on automated fact-checking,'' \textit{Trans. Assoc. Comput. Linguistics}, vol.~10, pp.~178--206, 2022.
+\bibitem{nakov2021automated} P. Nakov \textit{et al.}, ``Automated fact-checking for assisting human fact-checkers,'' in \textit{Proc. IJCAI}, 2021.
+\bibitem{thorne2018fever} J. Thorne, A. Vlachos, C. Christodoulopoulos, and A. Mittal, ``FEVER: A large-scale dataset for fact extraction and VERification,'' in \textit{Proc. NAACL-HLT}, 2018.
+\bibitem{wadden2020scifact} D. Wadden \textit{et al.}, ``Fact or fiction: Verifying scientific claims,'' in \textit{Proc. EMNLP}, 2020.
+\bibitem{diggelmann2020climate} T. Diggelmann, J. Boyd-Graber, J. Bulian, M. Ciaramita, and M. Leippold, ``CLIMATE-FEVER: A dataset for verification of real-world climate claims,'' in \textit{Tackling Climate Change with Machine Learning Workshop, NeurIPS}, 2020, arXiv:2012.00614.
+\bibitem{ji2023survey} Z. Ji \textit{et al.}, ``Survey of hallucination in natural language generation,'' \textit{ACM Comput. Surv.}, vol.~55, no.~12, 2023.
+\bibitem{lewis2020rag} P. Lewis \textit{et al.}, ``Retrieval-augmented generation for knowledge-intensive NLP tasks,'' in \textit{Proc. NeurIPS}, 2020.
+\bibitem{gao2023ragsurvey} Y. Gao \textit{et al.}, ``Retrieval-augmented generation for large language models: A survey,'' arXiv:2312.10997, 2023.
+\bibitem{yao2023react} S. Yao \textit{et al.}, ``ReAct: Synergizing reasoning and acting in language models,'' in \textit{Proc. ICLR}, 2023.
+\bibitem{press2023selfask} O. Press \textit{et al.}, ``Measuring and narrowing the compositionality gap in language models,'' in \textit{Findings of EMNLP}, 2023.
+\bibitem{trivedi2023ircot} H. Trivedi, N. Balasubramanian, T. Khot, and A. Sabharwal, ``Interleaving retrieval with chain-of-thought reasoning for knowledge-intensive multi-step questions,'' in \textit{Proc. ACL}, 2023.
+\bibitem{vlachos2014fact} A. Vlachos and S. Riedel, ``Fact checking: Task definition and dataset construction,'' in \textit{Proc. ACL Workshop on Language Technologies and Computational Social Science}, 2014.
+\bibitem{wang2017liar} W. Y. Wang, ```Liar, liar pants on fire': A new benchmark dataset for fake news detection,'' in \textit{Proc. ACL}, 2017.
+\bibitem{robertson2009bm25} S. Robertson and H. Zaragoza, ``The probabilistic relevance framework: BM25 and beyond,'' \textit{Found. Trends Inf. Retr.}, vol.~3, no.~4, pp.~333--389, 2009.
+\bibitem{karpukhin2020dpr} V. Karpukhin \textit{et al.}, ``Dense passage retrieval for open-domain question answering,'' in \textit{Proc. EMNLP}, 2020.
+\bibitem{cormack2009rrf} G. V. Cormack, C. L. A. Clarke, and S. Buettcher, ``Reciprocal rank fusion outperforms Condorcet and individual rank learning methods,'' in \textit{Proc. ACM SIGIR}, 2009.
+\bibitem{asai2024selfrag} A. Asai, Z. Wu, Y. Wang, A. Sil, and H. Hajishirzi, ``Self-RAG: Learning to retrieve, generate, and critique through self-reflection,'' in \textit{Proc. ICLR}, 2024.
+\bibitem{pan2023programfc} L. Pan \textit{et al.}, ``Fact-checking complex claims with program-guided reasoning,'' in \textit{Proc. ACL}, 2023.
+\bibitem{chern2023factool} I.-C. Chern \textit{et al.}, ``FacTool: Factuality detection in generative AI---a tool augmented framework for multi-task and multi-domain scenarios,'' arXiv:2307.13528, 2023.
+\bibitem{min2023factscore} S. Min \textit{et al.}, ``FActScore: Fine-grained atomic evaluation of factual precision in long form text generation,'' in \textit{Proc. EMNLP}, 2023.
+\bibitem{wei2024longform} J. Wei \textit{et al.}, ``Long-form factuality in large language models,'' in \textit{Proc. NeurIPS}, 2024.
+\bibitem{openai2025gptoss} OpenAI, ``gpt-oss-120b \& gpt-oss-20b model card,'' arXiv:2508.10925, 2025.
+\end{thebibliography}
+
+\end{document}
