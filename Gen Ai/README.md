@@ -24,7 +24,7 @@ flowchart LR
     A -- tool call --> T1["search_scientific_corpus<br/>BM25 · 5,183 SciFact abstracts"]
     A -- tool call --> T2["search_wikipedia<br/>MediaWiki API"]
     A -- tool call --> T3["search_arxiv<br/>arXiv API"]
-    A -- tool call --> T4["web_search<br/>DuckDuckGo"]
+    A -- tool call --> T4["web_search<br/>general web"]
     T1 & T2 & T3 & T4 --> R[("Evidence registry<br/>E1, E2, … in retrieval order")]
     R --> A
     A -- "Verdict (structured output)" --> G["Grounding guard"]
@@ -39,14 +39,19 @@ flowchart LR
 | Agent + claim decomposition | decomposition step, then the agent | 3–7 |
 
 Key design points:
-- **One client for every provider.** `ChatOpenAI` with a custom `base_url` works for Groq (default, free key),
-  Gemini, OpenAI and local Ollama models.
+- **One client for every provider.** `ChatOpenAI` with a custom `base_url` works for local Ollama models, Groq,
+  Gemini and OpenAI.
 - **Structured, cited verdicts.** LangChain `ToolStrategy(Verdict)` returns label, confidence, evidence ids and
   rationale. Every search result gets an id (E1, E2, …) that the verdict must cite.
 - **Grounding guard.** A SUPPORTED/REFUTED verdict without a valid citation becomes NOT ENOUGH INFO.
 - **Budget control.** `ModelCallLimitMiddleware` caps LLM calls per claim. If the cap is hit, one final call
   decides from the evidence collected so far.
-- **No answer-key leakage.** Web results from dataset-hosting sites (Hugging Face, GitHub, Kaggle, …) are dropped.
+- **No answer-key leakage.** Web results from dataset-hosting sites (Hugging Face, GitHub, Kaggle, …) are dropped,
+  and so are opaque redirect links that could hide such a site.
+- **Conclusions are kept.** Long abstracts are shortened to their opening and their last sentences, because the finding
+  that confirms or contradicts a claim is stated at the end.
+- **Failures are visible.** Malformed model output is retried, a claim that still fails counts as wrong, and failed
+  searches are logged per claim.
 
 ## Quick start
 
@@ -59,9 +64,20 @@ python -m venv .venv
 # Windows:  .venv\Scripts\activate        macOS/Linux:  source .venv/bin/activate
 pip install -r requirements.txt
 
-copy .env.example .env        # Windows   (macOS/Linux: cp .env.example .env)
-# open .env and paste your free Groq key (https://console.groq.com -> API Keys) after GROQ_API_KEY=
 ```
+
+Then choose one LLM back-end.
+
+**Option A: local model, free, no key** (used for the reported results). Install [Ollama](https://ollama.com), then:
+
+```bash
+ollama create factcheck-qwen3-4b -f Modelfile      # Qwen3-4B-Instruct, 4-bit, about 2.5 GB
+```
+
+Copy `.env.example` to `.env` and set `LLM_PROVIDER=ollama`.
+
+**Option B: hosted model.** Copy `.env.example` to `.env` and paste a Groq, Gemini or OpenAI key. `.env` is
+git-ignored. Hosted models answer in seconds instead of minutes.
 
 SciFact and FEVER are downloaded automatically on first use. The official sources are tried first, then
 public copies; the source used is written to `data/<dataset>/SOURCE.txt`.
@@ -78,19 +94,16 @@ sidebar you can switch tools on and off, pick the method, or tick **Compare all 
 ### Run the evaluation
 
 ```bash
-python retrieval_eval.py                    # SciFact retrieval study, offline, ~10 s
-python evaluate.py                          # SciFact + FEVER, English, 4 methods, 5 claims per label
-python evaluate.py --langs en te hi         # adds the Telugu and Hindi experiment
-python make_figures.py                      # charts in results/figures/
+python retrieval_eval.py                                     # SciFact retrieval study, offline, about 10 s
+python evaluate.py --provider ollama --tag local             # SciFact + FEVER, English, all 4 methods
+python evaluate.py --provider ollama --tag local --langs en te hi --translator groq/openai/gpt-oss-120b
+python make_figures.py                                       # charts in results/figures/
+python make_report.py --tag local                            # writes the result tables into this README and the paper
 ```
 
-Options: `--dataset scifact|fever|both`, `--per-class N`, `--methods …`, `--model openai/gpt-oss-120b`,
-`--max-calls N`, `--tag NAME`, `--summary-only`.
-
-**Quota note.** The agent uses roughly 5–10K tokens per claim. Groq's free tier allows about 200K tokens per
-model per day. Every prediction is saved as soon as it is made, so if the quota runs out the script stops,
-and running the same command later continues from that point. Groq's pay-as-you-go tier removes the wait for a
-very small cost.
+The Telugu and Hindi claims are already saved in `results/translations/`, so `--translator` is only needed for new
+claims. Every prediction is saved as soon as it is made: if the run stops, the same command continues from that point.
+Other options: `--dataset`, `--per-class N`, `--methods`, `--model`, `--max-calls N`, `--summary-only`.
 
 ### Run the tests
 
@@ -114,10 +127,22 @@ Claim text as the query over the 5,183 abstracts, for the 188 dev claims with go
 
 ![SciFact retrieval](results/figures/retrieval_scifact.png)
 
-### Fact-checking (LLM)
+### Fact-checking
 
-Produced by `python evaluate.py`. The tables are in `results/summary_main.md`, the charts in
-`results/figures/`, and the app screenshots in `docs/screenshots/`.
+Qwen3-4B-Instruct (4-bit) on a laptop CPU through Ollama, temperature 0, 5 claims per label (15 per dataset), same claims
+for every method. Accuracy, macro-F1 and recall in %. *p* is the exact McNemar test against the closed-book LLM.
+
+<!-- AUTO:MAIN -->
+_The evaluation is running; this table is filled in from the result files when it finishes._
+<!-- /AUTO:MAIN -->
+
+### Telugu and Hindi claims (accuracy / macro-F1, %)
+
+<!-- AUTO:MULTILINGUAL -->
+_The evaluation is running; this table is filled in from the result files when it finishes._
+<!-- /AUTO:MULTILINGUAL -->
+
+Per-claim predictions, with every query, retrieved source, citation and rationale, are in `results/runs/local/`.
 
 ## Project structure
 
@@ -127,6 +152,8 @@ Gen Ai/
 ├── evaluate.py            evaluation: datasets x languages x methods (resumable)
 ├── retrieval_eval.py      offline SciFact retrieval study
 ├── make_figures.py        charts for README / paper
+├── make_report.py         writes measured results into README and paper
+├── Modelfile              local Ollama model definition
 ├── factcheck/
 │   ├── config.py          providers, models, limits (.env)
 │   ├── datasets.py        SciFact + FEVER loaders, balanced sampling
@@ -138,8 +165,7 @@ Gen Ai/
 │   └── metrics.py         accuracy, macro-F1, evidence recall@k
 ├── tests/                 offline tests with a mock OpenAI-compatible server
 ├── paper/                 IEEE paper source (LaTeX) + Word converter
-├── results/               metrics, translations, figures
-└── docs/screenshots/      application screenshots
+└── results/               metrics, per-claim predictions, translations, figures
 ```
 
 ## Datasets
@@ -149,9 +175,11 @@ Gen Ai/
 
 ## Limitations
 
-- Telugu and Hindi claims are machine-translated from the English benchmarks, not native-speaker claims.
+- Telugu and Hindi claims are machine-translated from the English benchmarks, not native-speaker claims,
+  and the translations were not checked by a native speaker.
   The exact text used is saved in `results/translations/`.
 - FEVER evidence comes from a 2017 Wikipedia dump. The agent reads live Wikipedia, so page-level recall
   compares against pages that may have been renamed or merged since then.
 - Web search results change over time, so agent runs are not perfectly reproducible.
-- Sample sizes are small because of API quotas.
+- With 15 claims per dataset the confidence intervals are wide, so small differences between methods are not reliable.
+- Both benchmarks are older than the LLM, so closed-book answers may partly come from memorised data.

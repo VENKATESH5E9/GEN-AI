@@ -11,8 +11,8 @@
 \usepackage[hidelinks]{hyperref}
 
 % ---------------------------------------------------------------------------
-% Values marked \pending{} are produced by `python evaluate.py --langs en te hi`
-% in the project repository; fill them in from results/summary_main.md.
+% Result tables between the AUTO markers are written by `python make_report.py --tag local`
+% from results/summary_local.json; do not edit them by hand.
 \newcommand{\pending}[1][--]{\textcolor{red}{#1}}
 % ---------------------------------------------------------------------------
 
@@ -122,7 +122,7 @@ from a 2017 Wikipedia dump. We use labelled development claims. The gold evidenc
 that contain annotated evidence sentences, which the agent must find through live Wikipedia search.
 
 \textbf{Multilingual claims.} Because both benchmarks are English-only, the evaluation claims are translated into
-Telugu and Hindi by the same LLM (temperature~0), keeping scientific terms and named entities accurate. Evidence
+Telugu and Hindi by a larger LLM, \texttt{gpt-oss-120b}~\cite{openai2025gptoss} (temperature~0), keeping scientific terms and named entities accurate. Evidence
 remains English, so the system must bridge the language gap.
 
 % ===========================================================================
@@ -143,12 +143,12 @@ The agent has four LangChain tools, each taking a short keyword query:
 with its abstract.
 \item \texttt{search\_wikipedia}: MediaWiki full-text search, returning the introduction of the best-matching pages.
 \item \texttt{search\_arxiv}: the arXiv API, returning paper titles and abstracts.
-\item \texttt{web\_search}: DuckDuckGo search. Results from dataset-hosting sites (e.g.\ Hugging Face, GitHub,
+\item \texttt{web\_search}: general web search. Results from dataset-hosting sites (e.g.\ Hugging Face, GitHub,
 Kaggle) are discarded so the agent cannot read a benchmark's answer key.
 \end{itemize}
 Every result is stored in an \emph{evidence registry} under a short identifier (E1, E2, \dots) in retrieval order,
-de-duplicated by source identifier, and returned to the LLM as a truncated snippet ($\le$350 characters, four results
-per call) to bound token use. The registry order defines the ranking used for evidence recall@$k$.
+de-duplicated by source identifier, and returned to the LLM as a shortened snippet (about 600 characters, four results
+per call; abstracts keep their opening and their end, where the finding is stated) to bound token use. The registry order defines the ranking used for evidence recall@$k$.
 
 \subsection{Agent Loop}
 The agent is created with LangChain's \texttt{create\_agent}. Its system prompt describes each tool's domain,
@@ -209,12 +209,15 @@ OpenAI-compatible server.
 
 % ===========================================================================
 \section{Experimental Setup}
-\textbf{Samples.} Because evaluation is bounded by API quotas, we draw balanced samples with a fixed seed (42):
-\pending[5] claims per label (\pending[15] per dataset) from the SciFact and FEVER development sets. The same claims
+\textbf{Samples.} Because the agent makes several LLM calls per claim and runs on a laptop CPU, we draw balanced samples with a fixed seed (42):
+five claims per label (15 per dataset) from the SciFact and FEVER development sets. The same claims
 are translated into Telugu and Hindi. The retrieval study uses all 188 SciFact claims with gold evidence.
 
-\textbf{Model.} All methods use \texttt{openai/gpt-oss-20b}~\cite{openai2025gptoss}, an open-weight reasoning model,
-served by Groq with low reasoning effort, temperature~0 and a limit of six LLM calls per claim for the agent.
+\textbf{Model.} All methods use Qwen3-4B-Instruct~\cite{yang2025qwen3} with 4-bit quantisation and an 8K context, served
+locally by Ollama on a laptop CPU (Intel Core i5-1335U, 16\,GB RAM), at temperature~0 and with a limit of six LLM calls
+per claim for the agent. A small open-weight model keeps the experiment free and repeatable, and makes retrieval matter,
+since its parametric knowledge is limited. A malformed model output is retried up to twice; a claim that still fails
+counts as wrong. We report bootstrap 95\% confidence intervals and exact McNemar tests against the closed-book LLM.
 
 \textbf{Metrics.} We report label accuracy and macro-F1 over the three labels. \emph{Evidence recall@$k$} is the mean
 fraction of a claim's gold evidence (SciFact abstracts or FEVER Wikipedia pages) found among the first $k$ items
@@ -259,22 +262,15 @@ gain of the agent over closed-book and single-shot RAG, the effect of claim deco
 agent vs single-shot RAG, and the cost in calls, tokens and latency.]}]
 
 \begin{table*}[t]
-\caption{Fact-checking results on English claims with \texttt{gpt-oss-20b} (accuracy, macro-F1 and evidence recall in \%; cost per claim).}
+\caption{Fact-checking results on English claims with Qwen3-4B (accuracy, macro-F1 and evidence recall in \%; cost per claim).}
 \label{tab:main}
 \centering
 \begin{tabular}{llcccccccc}
 \toprule
 Dataset & Method & Acc. & Macro-F1 & R@1 & R@5 & R@10 & Calls & Tokens & Latency (s)\\
 \midrule
-SciFact & Closed-book LLM & \pending & \pending & -- & -- & -- & 1.0 & \pending & \pending\\
- & Single-shot RAG & \pending & \pending & \pending & \pending & \pending & 1.0 & \pending & \pending\\
- & Tool-augmented agent & \pending & \pending & \pending & \pending & \pending & \pending & \pending & \pending\\
- & Agent + decomposition & \pending & \pending & \pending & \pending & \pending & \pending & \pending & \pending\\
-\midrule
-FEVER & Closed-book LLM & \pending & \pending & -- & -- & -- & 1.0 & \pending & \pending\\
- & Single-shot RAG & \pending & \pending & \pending & \pending & \pending & 1.0 & \pending & \pending\\
- & Tool-augmented agent & \pending & \pending & \pending & \pending & \pending & \pending & \pending & \pending\\
- & Agent + decomposition & \pending & \pending & \pending & \pending & \pending & \pending & \pending & \pending\\
+% AUTO:MAIN
+% /AUTO:MAIN
 \bottomrule
 \end{tabular}
 \end{table*}
@@ -293,10 +289,8 @@ agent, and whether retrieval reduces the gap.]}]
 \toprule
 Dataset & Method & English & Telugu & Hindi\\
 \midrule
-SciFact & Closed-book & \pending / \pending & \pending / \pending & \pending / \pending\\
- & Agent + decomp. & \pending / \pending & \pending / \pending & \pending / \pending\\
-FEVER & Closed-book & \pending / \pending & \pending / \pending & \pending / \pending\\
- & Agent + decomp. & \pending / \pending & \pending / \pending & \pending / \pending\\
+% AUTO:MULTILINGUAL
+% /AUTO:MULTILINGUAL
 \bottomrule
 \end{tabular}
 \end{table}
@@ -308,15 +302,15 @@ a stage: a wrong tool, a query that missed the evidence, or a misreading of retr
 
 % ===========================================================================
 \section{Discussion and Limitations}
-\textbf{Sample size.} Evaluating an agent that makes several LLM calls per claim on free API quotas limits the samples
-to a few dozen claims per condition, so differences of a few points are not significant. The harness scales to
+\textbf{Sample size.} Evaluating an agent that makes several LLM calls per claim on a laptop CPU limits the samples
+to 15 claims per condition, so differences of a few points are not significant. The harness scales to
 larger samples without code changes.
 
 \textbf{Evidence sources.} FEVER gold evidence comes from a 2017 Wikipedia dump, whereas the agent reads live
 Wikipedia, so page-level recall may undercount pages that were renamed. Web results change over time, so agent runs are
 not exactly reproducible.
 
-\textbf{Translations.} Telugu and Hindi claims are machine-translated by the same LLM, not written by native speakers,
+\textbf{Translations.} Telugu and Hindi claims are machine-translated by an LLM, not written by native speakers,
 and may be easier than naturally occurring claims. The translated text is released with the results.
 
 \textbf{Contamination.} Both benchmarks predate the model's training cutoff, so closed-book performance may be inflated
@@ -355,6 +349,7 @@ larger samples.
 \bibitem{wei2024longform} J. Wei \textit{et al.}, ``Long-form factuality in large language models,'' in \textit{Proc. NeurIPS}, 2024.
 \bibitem{gupta2021xfact} A. Gupta and V. Srikumar, ``X-FACT: A new benchmark dataset for multilingual fact checking,'' in \textit{Proc. ACL}, 2021.
 \bibitem{pikuliak2023multiclaim} M. Pikuliak \textit{et al.}, ``Multilingual previously fact-checked claim retrieval,'' in \textit{Proc. EMNLP}, 2023.
+\bibitem{yang2025qwen3} A. Yang \textit{et al.}, ``Qwen3 technical report,'' arXiv:2505.09388, 2025.
 \bibitem{openai2025gptoss} OpenAI, ``gpt-oss-120b \& gpt-oss-20b model card,'' arXiv:2508.10925, 2025.
 \end{thebibliography}
 
