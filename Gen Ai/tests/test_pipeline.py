@@ -167,3 +167,11 @@ def test_mcnemar_and_bootstrap():
     assert mcnemar_exact(gold, gold, gold) == 1.0
     lo, hi = bootstrap_ci(gold, ["SUPPORTS"] * 3 + ["REFUTES"] * 3)
     assert 0 <= lo < 0.5 < hi <= 1
+
+
+def test_web_links_must_be_real_and_not_dataset_hosts():
+    from factcheck.tools import allowed_url
+
+    assert allowed_url("https://pubmed.ncbi.nlm.nih.gov/38816412/")
+    assert not allowed_url("/go/v1/AXdtMrN3sUUo")               # opaque redirect
+    assert not allowed_url("https://huggingface.co/datasets/allenai/scifact")

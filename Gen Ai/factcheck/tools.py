@@ -5,7 +5,7 @@ Tools
 * ``search_scientific_corpus`` – BM25 over the local SciFact corpus (5,183 abstracts)
 * ``search_wikipedia``         – MediaWiki full-text search + page introductions
 * ``search_arxiv``             – arXiv API (titles + abstracts of papers)
-* ``web_search``               – DuckDuckGo web search (no API key)
+* ``web_search``               – web search through the ddgs package (no API key)
 
 Every result a tool returns is registered under a short id (``E1``, ``E2``, …). The agent
 must cite these ids in its verdict; the registry also records the retrieval order, which
@@ -30,6 +30,8 @@ from .datasets import normalise_wiki_title
 
 BLOCKED_DOMAINS = ("huggingface.co", "github.com", "githubusercontent.com", "kaggle.com", "paperswithcode.com",
                    "fever.ai", "allenai.org", "scifact", "tensorflow.org/datasets")
+
+WEB_ENGINES = ("yahoo", "duckduckgo", "brave", "mojeek")  # tried in this order; no API key needed
 
 _HEADERS = {"User-Agent": "factcheck-agent/2.0 (student research project)"}
 
@@ -135,18 +137,34 @@ def arxiv_backend(query: str, n: int) -> list[dict]:
     return out
 
 
+def allowed_url(url: str) -> bool:
+    """Keep only absolute links whose real site is visible and is not a dataset host.
+
+    Some search engines return opaque redirect links ("/go/v1/..."). Those could hide a blocked
+    site and cannot be checked by the reader, so they are rejected.
+    """
+    return url.startswith(("http://", "https://")) and not any(b in url.lower() for b in BLOCKED_DOMAINS)
+
+
 def web_backend(query: str, n: int) -> list[dict]:
     from ddgs import DDGS
+    from ddgs.exceptions import DDGSException
 
-    out = []
-    for r in DDGS().text(query, max_results=n + 4):
-        url = r.get("href", "")
-        if any(b in url for b in BLOCKED_DOMAINS):
+    error = None
+    for engine in WEB_ENGINES:
+        try:
+            rows = DDGS().text(query, max_results=n + 4, backend=engine)
+        except DDGSException as e:
+            if "No results" not in str(e):
+                error = e
             continue
-        out.append({"title": r.get("title", ""), "text": r.get("body", ""), "url": url})
-        if len(out) >= n:
-            break
-    return out
+        out = [{"title": r.get("title", ""), "text": r.get("body", ""), "url": r["href"]}
+               for r in rows if allowed_url(r.get("href", ""))]
+        if out:
+            return out[:n]
+    if error:
+        raise error
+    return []
 
 
 # ----------------------------------------------------------------------------- tool factory
@@ -212,7 +230,7 @@ def make_tools(registry: EvidenceRegistry, *, corpus_retriever=None, enabled: tu
     if "web" in enabled:
         @tool("web_search")
         def web_search(query: str) -> str:
-            """Search the web (DuckDuckGo). Use for recent facts, technical documentation, news,
+            """Search the web. Use for recent facts, technical documentation, news,
             or when the other tools return nothing useful. Input: a short query."""
             try:
                 rows = b["web"](query, n)

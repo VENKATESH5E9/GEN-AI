@@ -25,7 +25,7 @@ VERDICT_STYLE = {
 }
 SOURCE_BADGE = {"corpus": "📄 SciFact abstract", "wikipedia": "📘 Wikipedia", "arxiv": "📐 arXiv", "web": "🌐 Web"}
 TOOL_LABELS = {"corpus": "Scientific corpus (SciFact abstracts)", "wikipedia": "Wikipedia", "arxiv": "arXiv",
-               "web": "Web search (DuckDuckGo)"}
+               "web": "Web search"}
 
 
 @st.cache_resource(show_spinner="Loading the SciFact corpus and building the BM25 index…")
@@ -54,7 +54,8 @@ def evidence_block(items, cited=frozenset()):
 # ----------------------------------------------------------------------------- sidebar
 with st.sidebar:
     st.header("⚙️ Settings")
-    provider = st.selectbox("LLM provider", list(PROVIDERS), index=0)
+    provider = st.selectbox("LLM provider", list(PROVIDERS),
+                            index=list(PROVIDERS).index(os.getenv("LLM_PROVIDER", "groq")))
     pinfo = PROVIDERS[provider]
     model_name = st.selectbox("Model", pinfo["models"], index=0)
     custom = st.text_input("…or another model id", "")
@@ -154,7 +155,7 @@ with tab_results:
     if not summaries:
         st.info("No evaluation results yet. Run `python evaluate.py` and refresh this page.")
     for path in summaries:
-        s = json.loads(path.read_text())
+        s = json.loads(path.read_text(encoding="utf-8"))
         cfg = s.get("config", {})
         st.subheader(f"Run '{path.stem.removeprefix('summary_')}': {cfg.get('provider')}/{cfg.get('model')}")
         rows = [{"Dataset": r["dataset"], "Lang": r["lang"], "Method": r["name"], "n": r["n"],
@@ -162,7 +163,7 @@ with tab_results:
                  "Recall@5": (r["evidence_recall"] or {}).get("5"),
                  "LLM calls": r["avg_model_calls"], "Tokens": r["avg_tokens"], "Latency (s)": r["avg_latency_s"]}
                 for r in s["results"]]
-        st.dataframe(pd.DataFrame(rows).style.format(precision=3), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(rows).style.format(precision=3), width="stretch", hide_index=True)
         for fig in sorted((RESULTS_DIR / "figures").glob(f"*_{path.stem.removeprefix('summary_')}.png")):
             st.image(str(fig), caption=fig.stem)
     rp = RESULTS_DIR / "figures" / "retrieval_scifact.png"
@@ -186,7 +187,7 @@ with tab_about:
 1. *(Optional)* **Claim decomposition**: the LLM splits the claim into 2–4 atomic sub-claims, in English
    even when the claim is in Telugu or Hindi.
 2. **Agent loop**: the LLM decides which tool to call with which query. It can use the SciFact research-abstract
-   corpus (BM25), Wikipedia, arXiv and DuckDuckGo web search, and it searches again until it has enough evidence or
+   corpus (BM25), Wikipedia, arXiv and web search, and it searches again until it has enough evidence or
    reaches its call limit.
 3. **Structured, cited verdict**: the final answer is a `Verdict` object (label, confidence, evidence ids,
    rationale). Every search result carries an id (E1, E2, …) that the verdict must cite.
