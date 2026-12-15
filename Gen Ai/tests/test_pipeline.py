@@ -121,3 +121,48 @@ def test_wiki_title_normalisation_and_sampling():
 def test_daily_limit_detection():
     assert is_daily_limit(Exception("Error 429: Rate limit reached ... tokens per day (TPD)"))
     assert not is_daily_limit(Exception("Rate limit reached on tokens per minute (TPM)"))
+
+
+def test_abstract_snippet_keeps_the_conclusion():
+    from factcheck.tools import Evidence, snippet
+
+    text = "Background sentence. " + "filler words " * 200 + "We conclude that X reduces Y."
+    s = snippet(Evidence("E1", "corpus", "sf:1", "t", text), 400)
+    assert s.startswith("Background") and s.endswith("We conclude that X reduces Y.") and len(s) <= 402
+
+
+def test_failed_search_is_logged_not_hidden(model):
+    m, s = model
+
+    def broken(q, n):
+        raise TimeoutError("offline")
+
+    res = build_checker("single_rag", m, s, "fever", backends={"wikipedia": broken}).check("some claim")
+    assert res.to_dict()["tool_errors"] == 1 and res.label == "NOT_ENOUGH_INFO"
+
+
+def test_retry_and_error_scoring():
+    from factcheck.llm import check_with_retry
+
+    class Flaky:
+        n = 0
+
+        def check(self, claim):
+            self.n += 1
+            if self.n < 3:
+                raise ValueError("malformed tool call")
+            return "ok"
+
+    assert check_with_retry(Flaky(), "c", wait=0) == ("ok", 2)
+    # a crashed claim is wrong even when the gold label is NOT_ENOUGH_INFO
+    assert classification_report(["NOT_ENOUGH_INFO"], ["ERROR"])["accuracy"] == 0
+
+
+def test_mcnemar_and_bootstrap():
+    from factcheck.metrics import bootstrap_ci, mcnemar_exact
+
+    gold = ["SUPPORTS"] * 6
+    assert mcnemar_exact(gold, gold, ["REFUTES"] * 6) == 2 / 64
+    assert mcnemar_exact(gold, gold, gold) == 1.0
+    lo, hi = bootstrap_ci(gold, ["SUPPORTS"] * 3 + ["REFUTES"] * 3)
+    assert 0 <= lo < 0.5 < hi <= 1

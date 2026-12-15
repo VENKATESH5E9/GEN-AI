@@ -20,8 +20,8 @@ import time
 
 from factcheck.config import RESULTS_DIR, Settings
 from factcheck.datasets import data_source, load, stratified_sample
-from factcheck.llm import DailyLimitError, MissingKeyError, build_chat_model, is_daily_limit
-from factcheck.metrics import classification_report, hit_at_k, recall_at_k
+from factcheck.llm import MissingKeyError, build_chat_model, check_with_retry, is_daily_limit
+from factcheck.metrics import bootstrap_ci, classification_report, hit_at_k, mcnemar_exact, recall_at_k
 from factcheck.multilingual import LANGS, translate_claims
 from factcheck.pipelines import METHODS, build_checker
 from factcheck.retrieval import BM25Retriever
@@ -55,6 +55,10 @@ def evaluate(args) -> int:
     settings = Settings(**kw)
     try:
         model = build_chat_model(settings)
+        translator = model
+        if args.translator:  # e.g. groq/openai/gpt-oss-120b
+            prov, name = args.translator.split("/", 1)
+            translator = build_chat_model(Settings(provider=prov, model=name))
     except MissingKeyError as e:
         print(f"ERROR: {e}")
         return 1
@@ -71,7 +75,7 @@ def evaluate(args) -> int:
         for lang in args.langs:
             methods = args.methods if lang == "en" else [m for m in args.methods if m in args.ml_methods]
             try:
-                texts = translate_claims(model, sample, ds, lang)
+                texts = translate_claims(translator, sample, ds, lang)
             except Exception as e:
                 if is_daily_limit(e):
                     print(f"\nSTOPPED (daily quota) while translating to {LANGS[lang]}. Run again tomorrow.")
@@ -88,14 +92,15 @@ def evaluate(args) -> int:
                 for i, c in enumerate(todo, 1):
                     claim_text = texts[c.cid]
                     try:
-                        row = checker.check(claim_text).to_dict()
+                        res, retries = check_with_retry(checker, claim_text)
+                        row = {**res.to_dict(), "retries": retries}
                     except Exception as e:  # noqa: BLE001
                         if is_daily_limit(e):
                             print(f"\nSTOPPED: daily quota reached for {settings.model} "
                                   f"({ds}/{lang}/{method}, {len(done) + i - 1}/{len(sample)} done). "
                                   "Run the same command again tomorrow to continue.")
                             return 2
-                        row = {"claim": claim_text, "method": method, "label": "NOT_ENOUGH_INFO",
+                        row = {"claim": claim_text, "method": method, "label": "ERROR",  # counted as wrong
                                "error": f"{type(e).__name__}: {e}"[:500], "retrieved": [], "cited": [],
                                "model_calls": 0, "tokens": 0, "latency": 0}
                     row.update({"cid": c.cid, "dataset": ds, "lang": lang, "gold": c.label, "gold_evidence": c.gold,
@@ -114,7 +119,7 @@ def evaluate(args) -> int:
 def summarize(tag: str) -> dict:
     out_dir = run_dir(tag)
     cfg = json.loads((out_dir / "config.json").read_text()) if (out_dir / "config.json").exists() else {}
-    table = []
+    table, preds = [], {}
     for path in sorted(out_dir.glob("*.jsonl")):
         ds, lang, method = path.stem.split("_", 2)
         rows = [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
@@ -135,10 +140,20 @@ def summarize(tag: str) -> dict:
                  "avg_tokens": sum(r.get("tokens", 0) for r in ok) / max(1, len(ok)),
                  "avg_latency_s": sum(r.get("latency", 0) for r in ok) / max(1, len(ok)),
                  "downgraded": sum(bool(r.get("downgraded")) for r in rows),
+                 "tool_errors": sum(r.get("tool_errors", 0) for r in ok), "retries": sum(r.get("retries", 0) for r in ok),
+                 "hit_call_limit": sum(bool(r.get("hit_call_limit")) for r in rows),
+                 "accuracy_ci95": bootstrap_ci([r["gold"] for r in rows], [r["label"] for r in rows]),
                  "errors": len(rows) - len(ok)}
+        preds[ds, lang, method] = {r["cid"]: (r["gold"], r["label"]) for r in rows}
         table.append(entry)
     order = {m: i for i, m in enumerate(METHODS)}
     table.sort(key=lambda e: (e["dataset"], list(LANGS).index(e["lang"]), order.get(e["method"], 9)))
+    # paired significance test of every retrieval method against the closed-book LLM
+    for e in table:
+        base, own = preds.get((e["dataset"], e["lang"], "closed_book")), preds[e["dataset"], e["lang"], e["method"]]
+        ids = [c for c in own if base and c in base]
+        e["p_vs_closed_book"] = mcnemar_exact([own[c][0] for c in ids], [own[c][1] for c in ids],
+                                              [base[c][1] for c in ids]) if ids and e["method"] != "closed_book" else None
     summary = {"config": cfg, "results": table}
     (RESULTS_DIR / f"summary_{tag}.json").write_text(json.dumps(summary, indent=2))
     (RESULTS_DIR / f"summary_{tag}.md").write_text(to_markdown(summary), encoding="utf-8")
@@ -153,12 +168,13 @@ def to_markdown(summary: dict) -> str:
     cfg = summary.get("config", {})
     lines = [f"Model: `{cfg.get('provider')}/{cfg.get('model')}` · claims per label: {cfg.get('per_class')} · "
              f"max LLM calls per claim: {cfg.get('max_calls')}", "",
-             "| Dataset | Lang | Method | n | Accuracy | Macro-F1 | Recall@1 | Recall@5 | Recall@10 | "
+             "| Dataset | Lang | Method | n | Accuracy (95% CI) | Macro-F1 | Recall@1 | Recall@5 | Recall@10 | "
              "LLM calls | Tool calls | Tokens | Latency (s) | Errors |",
              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for e in summary["results"]:
         r = e["evidence_recall"] or {}
-        lines.append(f"| {e['dataset']} | {e['lang']} | {e['name']} | {e['n']} | {_p(e['accuracy'])} | "
+        lines.append(f"| {e['dataset']} | {e['lang']} | {e['name']} | {e['n']} | "
+                     f"{_p(e['accuracy'])} ({_p(e['accuracy_ci95'][0])}–{_p(e['accuracy_ci95'][1])}) | "
                      f"{_p(e['macro_f1'])} | {_p(r.get('1'))} | {_p(r.get('5'))} | {_p(r.get('10'))} | "
                      f"{e['avg_model_calls']:.1f} | {e['avg_tool_calls']:.1f} | {e['avg_tokens']:.0f} | "
                      f"{e['avg_latency_s']:.1f} | {e['errors']} |")
@@ -176,6 +192,7 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--provider")
     ap.add_argument("--model")
+    ap.add_argument("--translator", help="provider/model that translates claims to te/hi (default: same model)")
     ap.add_argument("--max-calls", type=int, default=6, help="max LLM calls per claim inside the agent")
     ap.add_argument("--sleep", type=float, default=0.0, help="pause between claims (rate limits)")
     ap.add_argument("--tag", default="main")

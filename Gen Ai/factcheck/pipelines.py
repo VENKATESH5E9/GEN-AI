@@ -17,7 +17,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from .tools import Evidence, EvidenceRegistry, make_tools, parse_eids
+from .tools import Evidence, EvidenceRegistry, make_tools, parse_eids, snippet
 
 LabelT = Literal["SUPPORTS", "REFUTES", "NOT_ENOUGH_INFO"]
 
@@ -63,7 +63,8 @@ class CheckResult:
             "claim": self.claim, "method": self.method, "label": self.label, "confidence": self.confidence,
             "rationale": self.rationale, "cited": [e.ref for e in self.cited],
             "retrieved": self.registry.refs(), "sub_claims": self.sub_claims, "trace": self.trace,
-            "tool_calls": len(self.registry.calls), "model_calls": self.model_calls, "tokens": self.tokens,
+            "tool_calls": len(self.registry.calls),
+            "tool_errors": sum("error" in c for c in self.registry.calls), "model_calls": self.model_calls, "tokens": self.tokens,
             "latency": round(self.latency, 2), "downgraded": self.downgraded, "hit_call_limit": self.hit_call_limit,
         }
 
@@ -228,7 +229,7 @@ class AgentChecker:
         verdict = out.get("structured_response")
         if verdict is None:  # call limit reached before a verdict: one final call over the collected evidence
             res.hit_call_limit = True
-            ev = "\n".join(f"[{e.eid}] ({e.source}) {e.title}: {e.text[:self.s.snippet_chars]}" for e in reg.items)
+            ev = "\n".join(f"[{e.eid}] ({e.source}) {e.title}: {snippet(e, self.s.snippet_chars)}" for e in reg.items)
             msgs = [("system", "Give the final fact-checking verdict using only this evidence. " + LABEL_GUIDE
                      + " Cite evidence ids."), ("user", f'Claim: "{claim}"\n\nEvidence:\n{ev or "(none)"}')]
             verdict = _structured(self.model, Verdict).invoke(msgs, config={"callbacks": [h]})

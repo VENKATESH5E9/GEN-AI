@@ -44,8 +44,8 @@ PROVIDERS = {
     "ollama": {
         "base_url": "http://localhost:11434/v1",
         "key_env": "OLLAMA_API_KEY",  # ignored by Ollama
-        "default_model": "llama3.1:8b",
-        "models": ["llama3.1:8b", "qwen2.5:7b"],
+        "default_model": "factcheck-qwen3-4b",  # built from ./Modelfile (qwen3:4b-instruct, 8K context)
+        "models": ["factcheck-qwen3-4b", "llama3.1:8b", "qwen2.5:7b"],
     },
 }
 
@@ -59,7 +59,7 @@ class Settings:
     # agent limits
     max_model_calls: int = 6     # LLM calls per claim inside the agent loop
     results_per_tool: int = 4    # results returned by each tool call
-    snippet_chars: int = 350     # characters kept per result (controls token use)
+    snippet_chars: int = 600     # characters kept per result (controls token use)
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDERS:

@@ -1,7 +1,7 @@
 """Telugu / Hindi versions of benchmark claims for the multilingual experiments.
 
-The benchmarks are English-only, so evaluation claims are machine-translated with the
-same LLM (temperature 0) and cached in ``results/translations/<dataset>_<lang>.jsonl``.
+The benchmarks are English-only, so evaluation claims are machine-translated with an LLM
+(``evaluate.py --translator``, temperature 0) and cached in ``results/translations/<dataset>_<lang>.jsonl``.
 The cached file is part of the results, so anyone can inspect (or correct) the exact
 Telugu/Hindi text that was evaluated.
 """
@@ -47,5 +47,6 @@ def translate_claims(model, claims, dataset: str, lang: str) -> dict[str, str]:
         text = str(model.invoke(msgs).content).strip().strip('"')
         cache[c.cid] = text
         with open(p, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"cid": c.cid, "en": c.text, "text": text}, ensure_ascii=False) + "\n")
+            fh.write(json.dumps({"cid": c.cid, "en": c.text, "text": text,
+                                 "translator": getattr(model, "model_name", "")}, ensure_ascii=False) + "\n")
     return cache

@@ -1,0 +1,5 @@
+# Local evaluation model: Qwen3 4B Instruct (4-bit) with an 8K context window.
+# Ollama's default context is too short for the agent's tool results.
+#   ollama create factcheck-qwen3-4b -f Modelfile
+FROM qwen3:4b-instruct
+PARAMETER num_ctx 8192

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
@@ -74,18 +75,43 @@ def _clip(text: str, n: int) -> str:
     return text if len(text) <= n else text[: n - 1].rsplit(" ", 1)[0] + "…"
 
 
+def _clip_abstract(text: str, n: int) -> str:
+    """Shorten a research abstract to its opening and its end.
+
+    Abstracts state their finding in the last sentences, so cutting only the tail would remove
+    exactly the part that confirms or contradicts a claim.
+    """
+    text = " ".join(str(text).split())
+    if len(text) <= n:
+        return text
+    head = n // 4
+    tail = text[-(n - head):]
+    return _clip(text, head) + " " + tail.split(" ", 1)[-1]
+
+
+def snippet(e: Evidence, n: int) -> str:
+    """Text of one evidence item as the LLM sees it."""
+    return _clip_abstract(e.text, n) if e.source in ("corpus", "arxiv") else _clip(e.text, n)
+
+
 def _fmt(items: list[Evidence], n: int) -> str:
     if not items:
         return "No results."
-    return "\n".join(f"[{e.eid}] ({e.source}) {e.title}: {_clip(e.text, n)}" for e in items)
+    return "\n".join(f"[{e.eid}] ({e.source}) {e.title}: {snippet(e, n)}" for e in items)
 
 
 # ----------------------------------------------------------------------------- backends (network)
 def wikipedia_backend(query: str, n: int) -> list[dict]:
     def get(params):
         url = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode({**params, "format": "json"})
-        with urllib.request.urlopen(urllib.request.Request(url, headers=_HEADERS), timeout=15) as r:
-            return json.loads(r.read().decode())
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers=_HEADERS), timeout=20) as r:
+                    return json.loads(r.read().decode())
+            except OSError:  # timeouts, HTTP 429/5xx
+                if attempt == 2:
+                    raise
+                time.sleep(2 * (attempt + 1))
 
     hits = get({"action": "query", "list": "search", "srsearch": query, "srlimit": n})["query"]["search"]
     if not hits:
@@ -136,6 +162,11 @@ def make_tools(registry: EvidenceRegistry, *, corpus_retriever=None, enabled: tu
         registry.calls.append({"tool": name, "query": query, "results": [e.eid for e in items]})
         return _fmt(items, chars)
 
+    def failed(name, query, label, err):
+        """Log a failed search so that evaluation can report it instead of hiding it."""
+        registry.calls.append({"tool": name, "query": query, "results": [], "error": f"{type(err).__name__}: {err}"[:200]})
+        return f"{label} search failed. Try another tool."
+
     if "corpus" in enabled and corpus_retriever is not None:
         @tool("search_scientific_corpus")
         def search_scientific_corpus(query: str) -> str:
@@ -156,7 +187,7 @@ def make_tools(registry: EvidenceRegistry, *, corpus_retriever=None, enabled: tu
             try:
                 rows = b["wikipedia"](query, n)
             except Exception as e:
-                return f"Wikipedia search failed: {e}"
+                return failed("search_wikipedia", query, "Wikipedia", e)
             items = [registry.add("wikipedia", "wiki:" + normalise_wiki_title(r["title"]), r["title"], r["text"],
                                   r.get("url", ""), query) for r in rows if r.get("text")]
             return logged("search_wikipedia", query, items)
@@ -171,7 +202,7 @@ def make_tools(registry: EvidenceRegistry, *, corpus_retriever=None, enabled: tu
             try:
                 rows = b["arxiv"](query, n)
             except Exception as e:
-                return f"arXiv search failed: {e}"
+                return failed("search_arxiv", query, "arXiv", e)
             items = [registry.add("arxiv", f"arxiv:{r['id']}", f"{r['title']} ({r.get('year', '')})", r["text"],
                                   r.get("url", ""), query) for r in rows]
             return logged("search_arxiv", query, items)
@@ -186,7 +217,7 @@ def make_tools(registry: EvidenceRegistry, *, corpus_retriever=None, enabled: tu
             try:
                 rows = b["web"](query, n)
             except Exception as e:
-                return f"Web search failed: {e}"
+                return failed("web_search", query, "Web", e)
             items = [registry.add("web", "web:" + r["url"], r["title"], r["text"], r["url"], query) for r in rows]
             return logged("web_search", query, items)
 
