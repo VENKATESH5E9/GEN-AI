@@ -101,6 +101,7 @@ def test_agent_call_limit_falls_back_to_final_verdict(model):
     res = build_checker("agent", m, s, "fever", backends=FAKE).check("LOOP claim")
     assert res.hit_call_limit and res.label in ("SUPPORTS", "REFUTES", "NOT_ENOUGH_INFO")
     assert len([t for t in res.trace if t["step"] == "tool"]) == 3
+    assert res.model_calls == 4  # three agent calls and the final verdict call
 
 
 def test_metrics_and_recall():

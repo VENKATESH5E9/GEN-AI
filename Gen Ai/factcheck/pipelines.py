@@ -57,6 +57,7 @@ class CheckResult:
     latency: float = 0.0
     downgraded: bool = False
     hit_call_limit: bool = False
+    final_call: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -64,8 +65,10 @@ class CheckResult:
             "rationale": self.rationale, "cited": [e.ref for e in self.cited],
             "retrieved": self.registry.refs(), "sub_claims": self.sub_claims, "trace": self.trace,
             "tool_calls": len(self.registry.calls),
-            "tool_errors": sum("error" in c for c in self.registry.calls), "model_calls": self.model_calls, "tokens": self.tokens,
+            "tool_errors": sum("error" in c for c in self.registry.calls),
+            "model_calls": self.model_calls, "tokens": self.tokens,
             "latency": round(self.latency, 2), "downgraded": self.downgraded, "hit_call_limit": self.hit_call_limit,
+            "final_call": self.final_call,
         }
 
 
@@ -192,11 +195,11 @@ class AgentChecker:
         reg = EvidenceRegistry()
         res = CheckResult(claim=claim, method=self.name, registry=reg)
         trace: list[dict] = []
-        calls = 0
+        calls, decomposition_calls = 0, 0
 
         if self.decompose:
             res.sub_claims = self._decompose(claim, h)
-            calls += 1
+            decomposition_calls = 1
             trace.append({"step": "decompose", "sub_claims": res.sub_claims})
 
         tools = make_tools(reg, corpus_retriever=self.retriever, enabled=self.enabled,
@@ -217,7 +220,7 @@ class AgentChecker:
 
         for m in out.get("messages", []):
             if getattr(m, "type", "") == "ai":
-                calls += 1
+                calls += bool(m.response_metadata)  # the limit middleware's own notice is not an LLM call
                 for tc in getattr(m, "tool_calls", None) or []:
                     if tc["name"] != "Verdict":
                         trace.append({"step": "tool", "tool": tc["name"], "query": tc["args"].get("query", "")})
@@ -227,8 +230,10 @@ class AgentChecker:
             t["results"] = c["results"]
 
         verdict = out.get("structured_response")
-        if verdict is None:  # call limit reached before a verdict: one final call over the collected evidence
-            res.hit_call_limit = True
+        if verdict is None:  # call limit reached, or the model answered in plain text: one final structured
+            # call decides from the evidence collected so far
+            res.final_call = True
+            res.hit_call_limit = calls >= self.s.max_model_calls
             ev = "\n".join(f"[{e.eid}] ({e.source}) {e.title}: {snippet(e, self.s.snippet_chars)}" for e in reg.items)
             msgs = [("system", "Give the final fact-checking verdict using only this evidence. " + LABEL_GUIDE
                      + " Cite evidence ids."), ("user", f'Claim: "{claim}"\n\nEvidence:\n{ev or "(none)"}')]
@@ -236,7 +241,7 @@ class AgentChecker:
             calls += 1
         _finish(res, verdict, guard=True)
         trace.append({"step": "verdict", "label": res.label, "downgraded": res.downgraded})
-        res.trace, res.model_calls = trace, calls
+        res.trace, res.model_calls = trace, calls + decomposition_calls
         res.tokens, res.latency = _tokens(h), time.perf_counter() - t0
         return res
 
