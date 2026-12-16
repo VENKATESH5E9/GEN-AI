@@ -11,7 +11,7 @@
   arr/.style={-{Stealth[length=2mm]}, thick}]
 \node[box=blue!8] (claim) {Claim $c$\\[-1pt]{\scriptsize EN / Telugu / Hindi}};
 \node[box=orange!15, right=of claim] (dec) {Claim\\decomposition\\[-1pt]{\scriptsize (optional)}};
-\node[box=orange!25, right=10mm of dec, minimum height=16mm] (agent) {LangChain agent\\[-1pt]{\scriptsize \texttt{create\_agent}}\\[-1pt]{\scriptsize LLM decides tool + query}};
+\node[box=orange!25, right=17mm of dec, minimum height=16mm] (agent) {LangChain agent\\[-1pt]{\scriptsize \texttt{create\_agent}}\\[-1pt]{\scriptsize LLM decides tool + query}};
 \node[tool, right=14mm of agent, yshift=13mm] (t1) {Scientific corpus\\[-2pt]{\scriptsize BM25, 5,183 abstracts}};
 \node[tool, below=1.5mm of t1] (t2) {Wikipedia};
 \node[tool, below=1.5mm of t2] (t3) {arXiv};
@@ -23,7 +23,8 @@
 \draw[arr] (dec) -- node[above,font=\scriptsize]{sub-claims} (agent);
 \draw[arr] (claim.north) -- ++(0,5mm) -| (agent.north);
 \foreach \t in {t1,t2,t3,t4} { \draw[arr] (agent.east) -- (\t.west); }
-\draw[arr] (t4.south) |- (reg.east);
+\foreach \t in {t1,t2,t3,t4} { \draw[thick] (\t.east) -- ++(4mm,0); }
+\draw[arr] ([xshift=4mm]t1.east) |- (reg.east);
 \draw[arr, dashed] (reg.north) -- node[right,font=\scriptsize]{results} (agent.south);
 \draw[arr] (agent.south west) to[out=-120,in=60] node[pos=0.35,left,font=\scriptsize]{Verdict} (guard.north);
 \draw[arr] (guard) -- (out);

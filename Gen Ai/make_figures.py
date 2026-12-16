@@ -117,9 +117,45 @@ def method_figures(tag: str) -> None:
         plt.close(fig)
 
 
+def claim_grid(tag: str, ds: str = "scifact") -> None:
+    """Predicted label of every method for every claim (shaded = correct)."""
+    methods = ["closed_book", "single_rag", "agent", "agent_decomp"]
+    paths = [RESULTS_DIR / "runs" / tag / f"{ds}_en_{m}.jsonl" for m in methods]
+    if not all(p.exists() for p in paths):
+        return
+    runs = [{r["cid"]: r for r in map(json.loads, p.read_text(encoding="utf-8").splitlines())} for p in paths]
+    cids = list(runs[0])
+    if any(set(r) != set(cids) for r in runs):
+        return  # a method is still running
+    letter = {"SUPPORTS": "S", "REFUTES": "R", "NOT_ENOUGH_INFO": "N", "ERROR": "!"}
+    fig, ax = plt.subplots(figsize=(3.5, 1.45))
+    for y, r in enumerate(runs):
+        for x, c in enumerate(cids):
+            ok = r[c]["gold"] == r[c]["label"]
+            ax.add_patch(plt.Rectangle((x, y), 1, 1, facecolor="#9ecae1" if ok else "white", edgecolor="0.4", lw=0.5))
+            ax.text(x + 0.5, y + 0.52, letter[r[c]["label"]], ha="center", va="center", fontsize=7)
+    per = len(cids) // 3
+    for g, name in enumerate(["Gold: Supports", "Gold: Refutes", "Gold: NEI"]):
+        ax.text(g * per + per / 2, -0.35, name, ha="center", va="bottom", fontsize=6.5)
+        if g:
+            ax.plot([g * per] * 2, [0, 4], color="black", lw=1.6)
+    ax.set_xlim(0, len(cids))
+    ax.set_ylim(4, 0)
+    ax.set_xticks([])
+    ax.set_yticks([0.5, 1.5, 2.5, 3.5], ["Closed-book", "Single RAG", "Agent", "Agent+dec."], fontsize=7)
+    ax.tick_params(length=0)
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+    fig.savefig(FIG / f"claims_{ds}_{tag}.pdf", bbox_inches="tight", pad_inches=0.02)
+    fig.savefig(FIG / f"claims_{ds}_{tag}.png", dpi=300, bbox_inches="tight", pad_inches=0.02)
+    plt.close(fig)
+
+
 if __name__ == "__main__":
     FIG.mkdir(parents=True, exist_ok=True)
     retrieval_figure()
     for p in RESULTS_DIR.glob("summary_*.json"):
         method_figures(p.stem.removeprefix("summary_"))
+        for ds in ("scifact", "fever"):
+            claim_grid(p.stem.removeprefix("summary_"), ds)
     print("figures written to", FIG)

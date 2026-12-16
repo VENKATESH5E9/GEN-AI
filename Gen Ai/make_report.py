@@ -74,9 +74,11 @@ def main() -> None:
         for i, m in enumerate(ORDER):
             r = idx.get((ds, "en", m))
             if not r:
+                rows.append(f"{DS[ds] if i == 0 else ''} & {TEX_NAME[m]} & \\multicolumn{{8}}{{c}}{{\\todo{{run in progress}}}}\\\\")
                 continue
             rec = r["evidence_recall"] or {}
-            rows.append(f"{DS[ds] if i == 0 else ''} & {TEX_NAME[m]} & {pct(r['accuracy'])} & {pct(r['macro_f1'])} & "
+            rows.append(f"{DS[ds] if i == 0 else ''} & {TEX_NAME[m]} & {pct(r['accuracy'])} "
+                        f"({pct(r['accuracy_ci95'][0])}--{pct(r['accuracy_ci95'][1])}) & {pct(r['macro_f1'])} & "
                         + " & ".join(pct(rec.get(k), "--") for k in ("1", "5", "10"))
                         + f" & {r['avg_model_calls']:.1f} & {r['avg_tokens']:,.0f} & {r['median_latency_s']:.0f}\\\\")
         if ds == "scifact":
@@ -86,7 +88,7 @@ def main() -> None:
         first = True
         for m, name in (("closed_book", "Closed-book"), ("agent_decomp", "Agent + decomp.")):
             cells = [f"{pct(idx[ds, l, m]['accuracy'])} / {pct(idx[ds, l, m]['macro_f1'])}"
-                     if (ds, l, m) in idx else "--" for l in ("en", "te", "hi")]
+                     if (ds, l, m) in idx else "\\todo{pending}" for l in ("en", "te", "hi")]
             mrows.append(f"{DS[ds] if first else ''} & {name} & " + " & ".join(cells) + "\\\\")
             first = False
     paper = PROJECT_ROOT / "paper" / "main.tex"
