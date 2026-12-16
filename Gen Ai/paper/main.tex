@@ -708,66 +708,7 @@ sources, not to replace expert judgement, and it should not be used for medical 
 not yet rate their reliability.
 
 \section{Conclusion}\label{sec:conclusion}
-We presented a LangChain agent that checks scientific and technical claims with a research corpus, Wikipedia, arXiv and web
-search, and returns verdicts tied to cited evidence. On 15 SciFact claims with a 4-billion-parameter model, the agent reached
-53.3\% accuracy, against 60.0\% for single-shot RAG and 46.7\% for the closed-book model, with no significant difference and
-a much higher cost. Claim decomposition did not help on these mostly atomic claims.
-
-The analysis behind these numbers is the more useful result. BM25 alone retrieves 87.0\% of the gold abstracts in the top five, but the
-shortened text given to the model keeps a complete rationale in only 49.3\% of cases. Some apparent errors were refutations with relevant
-evidence from outside the benchmark, and one correct verdict rested on irrelevant citations. Evaluations of evidence-based systems should
-therefore report what the model was shown, not only what was retrieved and which label was produced.
-
-Next steps are longer evidence passages, larger samples, stronger models, a guard that tests entailment, decomposition applied
-only to compound claims, and claims written by native Telugu and Hindi speakers.
-
-\appendices
-\section{Prompts}\label{app:prompts}
-All prompts include the same definition of the labels: ``SUPPORTS = the evidence clearly confirms the claim; REFUTES = the evidence
-clearly contradicts it; NOT\_ENOUGH\_INFO = no evidence found, evidence is only loosely related, or it is insufficient to
-decide.'' The agent's system prompt follows, with line breaks added.
-\begin{Verbatim}[fontsize=\scriptsize]
-You are an evidence-retrieving fact-checking agent
-for scientific and technical claims.
-
-Use the search tools to collect evidence before
-deciding:
-- search_scientific_corpus: biomedical /
-  life-science research abstracts
-- search_arxiv: computer science, AI, physics,
-  maths and engineering papers
-- search_wikipedia: entities, history, general
-  encyclopedic facts
-- web_search: anything else, recent facts,
-  technical documentation
-Write short keyword queries (not the full claim).
-If a search returns nothing useful, rephrase or try
-another tool. Make at most 5 searches in total.
-
-[label definitions]
-Every SUPPORTS or REFUTES verdict must cite the
-evidence ids (E1, E2, ...) shown in the tool
-results.
-The claim may be written in Telugu or Hindi. If so,
-first translate it into English and use English
-search queries. Always write the rationale in
-English.
-When you have enough evidence, or after 5 searches,
-give the final verdict.
-\end{Verbatim}
-The decomposition prompt is:
-\begin{Verbatim}[fontsize=\scriptsize]
-Split the claim into 2-4 atomic, self-contained
-factual sub-claims that together are equivalent to
-the claim. Write them in English (translate if
-needed). If the claim is already atomic, return it
-(in English) as the only sub-claim.
-\end{Verbatim}
-
-\section{Evaluated Claims and Predictions}\label{app:claims}
-Tables~\ref{tab:claims1} and~\ref{tab:claims2} list every evaluated claim, as worded in the benchmarks, with its gold label and the
-prediction of each method.
-
+% Placed here so that both appendix tables print before the references.
 \begin{table*}[t]
 \caption{SciFact Claims and Predictions (S: Supported, R: Refuted, N: Not Enough Information; Bold: Correct). CB: Closed-Book, RAG: Single-Shot RAG,
 A: Agent, A+D: Agent With Decomposition}
@@ -828,6 +769,66 @@ A: Agent, A+D: Agent With Decomposition}
 \bottomrule
 \end{tabular}
 \end{table*}
+
+We presented a LangChain agent that checks scientific and technical claims with a research corpus, Wikipedia, arXiv and web
+search, and returns verdicts tied to cited evidence. On 15 SciFact claims with a 4-billion-parameter model, the agent reached
+53.3\% accuracy, against 60.0\% for single-shot RAG and 46.7\% for the closed-book model, with no significant difference and
+a much higher cost. Claim decomposition did not help on these mostly atomic claims.
+
+The analysis behind these numbers is the more useful result. BM25 alone retrieves 87.0\% of the gold abstracts in the top five, but the
+shortened text given to the model keeps a complete rationale in only 49.3\% of cases. Some apparent errors were refutations with relevant
+evidence from outside the benchmark, and one correct verdict rested on irrelevant citations. Evaluations of evidence-based systems should
+therefore report what the model was shown, not only what was retrieved and which label was produced.
+
+Next steps are longer evidence passages, larger samples, stronger models, a guard that tests entailment, decomposition applied
+only to compound claims, and claims written by native Telugu and Hindi speakers.
+
+\appendices
+\section{Prompts}\label{app:prompts}
+All prompts include the same definition of the labels: ``SUPPORTS = the evidence clearly confirms the claim; REFUTES = the evidence
+clearly contradicts it; NOT\_ENOUGH\_INFO = no evidence found, evidence is only loosely related, or it is insufficient to
+decide.'' The agent's system prompt follows, with line breaks added.
+\begin{Verbatim}[fontsize=\scriptsize]
+You are an evidence-retrieving fact-checking agent
+for scientific and technical claims.
+
+Use the search tools to collect evidence before
+deciding:
+- search_scientific_corpus: biomedical /
+  life-science research abstracts
+- search_arxiv: computer science, AI, physics,
+  maths and engineering papers
+- search_wikipedia: entities, history, general
+  encyclopedic facts
+- web_search: anything else, recent facts,
+  technical documentation
+Write short keyword queries (not the full claim).
+If a search returns nothing useful, rephrase or try
+another tool. Make at most 5 searches in total.
+
+[label definitions]
+Every SUPPORTS or REFUTES verdict must cite the
+evidence ids (E1, E2, ...) shown in the tool
+results.
+The claim may be written in Telugu or Hindi. If so,
+first translate it into English and use English
+search queries. Always write the rationale in
+English.
+When you have enough evidence, or after 5 searches,
+give the final verdict.
+\end{Verbatim}
+The decomposition prompt is:
+\begin{Verbatim}[fontsize=\scriptsize]
+Split the claim into 2-4 atomic, self-contained
+factual sub-claims that together are equivalent to
+the claim. Write them in English (translate if
+needed). If the claim is already atomic, return it
+(in English) as the only sub-claim.
+\end{Verbatim}
+
+\section{Evaluated Claims and Predictions}\label{app:claims}
+Tables~\ref{tab:claims1} and~\ref{tab:claims2} list every evaluated claim, as worded in the benchmarks, with its gold label and the
+prediction of each method.
 
 \section{Example Agent Trace}\label{app:trace}
 The trace below is the agent's complete run on SciFact claim 9, whose gold label is refuted.
