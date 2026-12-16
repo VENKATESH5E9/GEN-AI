@@ -270,6 +270,13 @@ agent vs single-shot RAG, and the cost in calls, tokens and latency.]}]
 Dataset & Method & Acc. & Macro-F1 & R@1 & R@5 & R@10 & Calls & Tokens & Latency (s)\\
 \midrule
 % AUTO:MAIN
+SciFact & Closed-book LLM & 46.7 & 44.4 & -- & -- & -- & 1.0 & 562 & 20\\
+ & Single-shot RAG & 60.0 & 61.7 & 63.3 & 86.7 & 86.7 & 1.0 & 1,388 & 58\\
+ & Tool-augmented agent & 53.3 & 55.3 & 63.3 & 76.7 & 76.7 & 3.7 & 6,940 & 222\\
+ & Agent + decomposition & 46.7 & 48.3 & 63.3 & 76.7 & 76.7 & 4.9 & 10,437 & 351\\
+\midrule
+FEVER & Closed-book LLM & 46.7 & 46.9 & -- & -- & -- & 1.0 & 516 & 15\\
+ & Single-shot RAG & 33.3 & 34.5 & 30.0 & 30.0 & 30.0 & 1.0 & 1,234 & 46\\
 % /AUTO:MAIN
 \bottomrule
 \end{tabular}
@@ -290,6 +297,10 @@ agent, and whether retrieval reduces the gap.]}]
 Dataset & Method & English & Telugu & Hindi\\
 \midrule
 % AUTO:MULTILINGUAL
+SciFact & Closed-book & 46.7 / 44.4 & -- & --\\
+ & Agent + decomp. & 46.7 / 48.3 & -- & --\\
+FEVER & Closed-book & 46.7 / 46.9 & -- & --\\
+ & Agent + decomp. & -- & -- & --\\
 % /AUTO:MULTILINGUAL
 \bottomrule
 \end{tabular}

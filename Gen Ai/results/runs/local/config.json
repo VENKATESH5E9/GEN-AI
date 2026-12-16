@@ -1,0 +1,25 @@
+{
+  "dataset": "both",
+  "methods": [
+    "closed_book",
+    "single_rag",
+    "agent",
+    "agent_decomp"
+  ],
+  "langs": [
+    "en"
+  ],
+  "ml_methods": [
+    "closed_book",
+    "agent_decomp"
+  ],
+  "per_class": 5,
+  "seed": 42,
+  "provider": "ollama",
+  "model": "factcheck-qwen3-4b",
+  "translator": "groq/openai/gpt-oss-120b",
+  "max_calls": 6,
+  "sleep": 0.0,
+  "tag": "local",
+  "summary_only": false
+}

@@ -133,13 +133,25 @@ Qwen3-4B-Instruct (4-bit) on a laptop CPU through Ollama, temperature 0, 5 claim
 for every method. Accuracy, macro-F1 and recall in %. *p* is the exact McNemar test against the closed-book LLM.
 
 <!-- AUTO:MAIN -->
-_The evaluation is running; this table is filled in from the result files when it finishes._
+| Dataset | Method | Accuracy (95% CI) | Macro-F1 | Evidence R@1 | R@5 | R@10 | LLM calls | Tokens | Median time (s) | p vs closed-book |
+|---|---|---|---|---|---|---|---|---|---|---|
+| SciFact | Closed-book LLM | **46.7** (26.7–73.3) | 44.4 | – | – | – | 1.0 | 562 | 20 | – |
+| SciFact | Single-shot RAG | **60.0** (33.3–80.0) | 61.7 | 63.3 | 86.7 | 86.7 | 1.0 | 1,388 | 58 | 0.69 |
+| SciFact | Tool-augmented agent | **53.3** (26.7–80.0) | 55.3 | 63.3 | 76.7 | 76.7 | 3.7 | 6,940 | 222 | 1.00 |
+| SciFact | Agent + claim decomposition | **46.7** (20.0–73.3) | 48.3 | 63.3 | 76.7 | 76.7 | 4.9 | 10,437 | 351 | 1.00 |
+| FEVER | Closed-book LLM | **46.7** (20.0–73.3) | 46.9 | – | – | – | 1.0 | 516 | 15 | – |
+| FEVER | Single-shot RAG | **33.3** (13.3–60.0) | 34.5 | 30.0 | 30.0 | 30.0 | 1.0 | 1,234 | 46 | 0.69 |
+
+_Partial: 2 of 8 conditions are still running and are not shown._
 <!-- /AUTO:MAIN -->
 
 ### Telugu and Hindi claims (accuracy / macro-F1, %)
 
 <!-- AUTO:MULTILINGUAL -->
-_The evaluation is running; this table is filled in from the result files when it finishes._
+| Dataset | Method | English | Telugu | Hindi |
+|---|---|---|---|---|
+
+_Partial: 8 of 8 conditions are still running and are not shown._
 <!-- /AUTO:MULTILINGUAL -->
 
 Per-claim predictions, with every query, retrieved source, citation and rationale, are in `results/runs/local/`.
