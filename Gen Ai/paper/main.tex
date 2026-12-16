@@ -24,23 +24,22 @@
 
 \title{Evidence-Retrieving LLM Agents for Automated Fact-Checking of Scientific and Technical Claims}
 
-\author{\IEEEauthorblockN{K. Venkatesh}
-\IEEEauthorblockA{\textit{M.Tech. (Artificial Intelligence and Robotics)} \\
-\textit{\todo{Department, Institution}}\\
-\todo{City}, India \\
-\todo{email}}
+\author{\IEEEauthorblockN{Karre Venkatesh}
+\IEEEauthorblockA{\textit{Dept. of Information Technology} \\
+\textit{Chaitanya Bharathi Institute of Technology}\\
+Hyderabad, India}
 \and
 \IEEEauthorblockN{Ramakrishna Kolikipogu}
-\IEEEauthorblockA{\textit{\todo{Department, Institution}}\\
-\todo{City}, India \\
-\todo{email}}
+\IEEEauthorblockA{\textit{Dept. of Information Technology} \\
+\textit{Chaitanya Bharathi Institute of Technology}\\
+Hyderabad, India}
 }
 
 \maketitle
 
 \begin{abstract}
-Large language models (LLMs) can judge factual claims without any source, but such closed-book verdicts cannot be
-checked by the reader. We present a fact-checking agent, built with LangChain, that gathers evidence before it decides.
+Asked whether a claim is true, a large language model (LLM) will answer without naming any source, and the reader cannot check such a closed-book
+verdict. We present a fact-checking agent, built with LangChain, that gathers evidence before it decides.
 The agent chooses among a BM25 index of 5,183 research abstracts, Wikipedia, arXiv and web search, writes its own
 queries, and returns a three-way verdict that must cite retrieved evidence. Two extensions are implemented: splitting
 a claim into sub-claims before verification, and accepting claims in Telugu and Hindi. We compare the agent with a
@@ -76,14 +75,9 @@ abstracts, a claim about a learning method needs arXiv, and a claim about a pers
 Tool-using agents~\cite{yao2023react,schick2023toolformer} let the model decide what to search, where, and when to stop.
 They promise better coverage, but each extra step costs time and tokens and gives the model another chance to go wrong.
 Students, newsrooms and fact-checking groups with limited
-budgets may have only a small open-weight model and an ordinary computer. This paper studies that setting through
-four questions:
-\begin{itemize}
-\item[\textbf{Q1}] Does a tool-using agent verify claims more accurately than a closed-book LLM and than single-shot RAG?
-\item[\textbf{Q2}] Does splitting a claim into sub-claims help?
-\item[\textbf{Q3}] When a verdict is wrong, was the evidence not found, not shown to the model, or not understood?
-\item[\textbf{Q4}] Can the same agent check claims written in Telugu and Hindi?
-\end{itemize}
+budgets may have only a small open-weight model and an ordinary computer. This paper studies that setting. We
+compare the agent with simpler baselines, test whether splitting a claim helps, and trace each wrong verdict to the point where it
+failed: evidence that was not found, evidence that was not shown to the model, or evidence that was misunderstood.
 
 Our contributions are:
 \begin{enumerate}
@@ -119,7 +113,7 @@ learned vectors and can match paraphrases. Reciprocal rank fusion~\cite{cormack2
 Self-RAG~\cite{asai2024selfrag} trains a model to decide when to retrieve, and IRCoT~\cite{trivedi2023ircot} interleaves
 retrieval with reasoning steps. For scientific claims, CIBER~\cite{wang2025ciber} looks for both corroborating and refuting
 documents and measures how consistently an LLM answers different probes. Narayanan \textit{et al.}~\cite{narayanan2026hybrid}
-combine lexical and semantic retrieval with open-weight LLMs on claims from SciFact and CliniFact, and report that Qwen3 8B was the
+test open-weight LLMs on SciFact and CliniFact after a search that mixes lexical and semantic matching, and report that Qwen3 8B was the
 strongest of three LLMs. Our study uses a smaller model of the same family and adds open-domain tools.
 
 \subsection{LLM Agents for Fact-Checking}
@@ -135,8 +129,8 @@ use one agent with four simple tools, so that each tool's contribution can be re
 ProgramFC~\cite{pan2023programfc} turns a complex claim into a program of simpler steps. SUCEA~\cite{liu2025sucea} segments
 adversarial claims and edits them while it retrieves. FActScore~\cite{min2023factscore} and the search-augmented evaluator of Wei
 \textit{et al.}~\cite{wei2024longform} split long text into atomic facts and check each one. Hu \textit{et al.}~\cite{hu2025dilemmas}
-ask when decomposition is worth it, and describe a trade-off between accuracy gains and the noise that decomposition introduces. Our results on
-mostly atomic scientific claims agree with the second half of that trade-off.
+ask when decomposition is worth it. They conclude that it can raise accuracy but also adds errors of its own. In our results on
+mostly atomic scientific claims, only the second effect is visible.
 
 \subsection{Multilingual and Indian-Language Fact-Checking}
 X-FACT~\cite{gupta2021xfact} covers fact-checking in 25 languages, and its best model reached an F-score of about 40\%.
@@ -474,7 +468,7 @@ SciFact & Closed-book LLM & 46.7 (26.7--73.3) & 44.4 & -- & -- & -- & 1.0 & 562 
 \midrule
 FEVER & Closed-book LLM & 46.7 (20.0--73.3) & 46.9 & -- & -- & -- & 1.0 & 516 & 15\\
  & Single-shot RAG & 33.3 (13.3--60.0) & 34.5 & 30.0 & 30.0 & 30.0 & 1.0 & 1,234 & 46\\
- & Tool-augmented agent & \multicolumn{8}{c}{\todo{run in progress}}\\
+ & Tool-augmented agent & 53.3 (26.7--80.0) & 45.7 & 63.3 & 76.7 & 76.7 & 3.7 & 5,458 & 127\\
  & Agent + decomposition & \multicolumn{8}{c}{\todo{run in progress}}\\
 % /AUTO:MAIN
 \bottomrule
@@ -485,7 +479,7 @@ Table~\ref{tab:main} gives the main comparison. On SciFact, single-shot RAG was 
 claims), followed by the agent (53.3\%, eight claims). The closed-book model and the agent with decomposition were both
 correct on seven claims (46.7\%). The confidence intervals overlap widely, and no retrieval method differs significantly from
 the closed-book model (McNemar $p=0.69$ for single-shot RAG and $p=1.00$ for both agents). These results do not show that the
-agent is better or worse than single-shot RAG, and Q1 remains open at this sample size.
+agent is better or worse than single-shot RAG. A larger sample is needed to settle the question.
 
 Table~\ref{tab:perclass} and Fig.~\ref{fig:confusion} show where the methods differ. The closed-book model recognised only one of the five
 supported claims and answered \nei{} for the other four, while single-shot RAG and the agent each recognised three. On refuted claims the order is
@@ -511,6 +505,7 @@ SciFact & Closed-book LLM & 100 & 20 & 33 & 57 & 80 & 67 & 29 & 40 & 33\\
 \midrule
 FEVER & Closed-book LLM & 60 & 60 & 60 & 33 & 40 & 36 & 50 & 40 & 44\\
  & Single-shot RAG & 67 & 40 & 50 & 33 & 20 & 25 & 22 & 40 & 29\\
+ & Tool-augmented agent & 80 & 80 & 80 & 44 & 80 & 57 & 0 & 0 & 0\\
 % /AUTO:perclass
 \bottomrule
 \end{tabular}
@@ -571,8 +566,8 @@ exist in the body''), and others introduced content that the claim does not cont
 on fast-twitch muscle became four statements, about strength, contraction, metabolism and recovery. The translation of
 one hypothesis into several also changed the searches: the first search went to Wikipedia for eight claims, compared with one
 for the plain agent, and the total rose from 41 to 64 searches. For the vCJD claim, the sub-claims asked how the disease is transmitted and
-how it is monitored. The agent then searched for those topics, missed the gold abstract, and changed a correct verdict to \nei{}. The answer to Q2 on
-this sample is that decomposition added cost and noise, not accuracy.
+how it is monitored. The agent then searched for those topics, missed the gold abstract, and changed a correct verdict to \nei{}. On
+this sample, decomposition added cost and noise, not accuracy.
 
 \subsection{Telugu and Hindi Claims}
 The agent accepts both languages, and the translated claims are released with the code. Table~\ref{tab:ml} compares the
@@ -599,7 +594,7 @@ FEVER & Closed-book & 46.7 / 46.9 & \todo{pending} & \todo{pending}\\
 
 \section{Discussion}\label{sec:discussion}
 \subsection{Where Errors Arise}
-Q3 asks at which stage a verdict fails. Table~\ref{tab:stages} groups the ten SciFact claims that have gold evidence by what
+A verdict can fail at several stages. Table~\ref{tab:stages} groups the ten SciFact claims that have gold evidence by what
 the model could see. For single-shot RAG, a gold abstract was retrieved for nine claims, but a complete rationale was visible for only
 one of them. Every retrieval method was correct on that claim. When the abstract was retrieved but its rationale was cut, the
 methods were correct on three or four claims of seven or eight.
@@ -750,21 +745,21 @@ A: Agent, A+D: Agent With Decomposition}
  & Claim & Gold & CB & RAG & A & A+D\\
 \midrule
 % AUTO:claims_fever
-1 & Men in Black II stars Will Smith. & S & \textbf{S} & \textbf{S} & \todo{--} & \todo{--}\\
-2 & There was a song performed on Britain's Got Talent called Rhythm Nation. & S & \textbf{S} & N & \todo{--} & \todo{--}\\
-3 & Guillermo del Toro works in the film industry. & S & \textbf{S} & \textbf{S} & \todo{--} & \todo{--}\\
-4 & Regina King performed the role of Erika Murphy. & S & R & N & \todo{--} & \todo{--}\\
-5 & Fantastic Four (2005 film) was released on the 8th. & S & R & N & \todo{--} & \todo{--}\\
-6 & Nicholas Brody is played by the actor of the same name. & R & S & N & \todo{--} & \todo{--}\\
-7 & Jack Falahee died in 1989. & R & \textbf{R} & N & \todo{--} & \todo{--}\\
-8 & Shawn Carlson is only a chemist. & R & N & N & \todo{--} & \todo{--}\\
-9 & Uranium-235 was discovered by a Canadian-American squid. & R & N & \textbf{R} & \todo{--} & \todo{--}\\
-10 & TakePart is a division of 20th Century Fox. & R & \textbf{R} & N & \todo{--} & \todo{--}\\
-11 & Michaela Watkins is British. & N & \textbf{N} & \textbf{N} & \todo{--} & \todo{--}\\
-12 & The Dark Tower has remained unreleased. & N & R & \textbf{N} & \todo{--} & \todo{--}\\
-13 & The Chrysler Building was the world's tallest building for a while. & N & S & S & \todo{--} & \todo{--}\\
-14 & Harvard University closed down permanently. & N & R & R & \todo{--} & \todo{--}\\
-15 & Wilhelmina Slater is a fictional antagonist. & N & \textbf{N} & R & \todo{--} & \todo{--}\\
+1 & Men in Black II stars Will Smith. & S & \textbf{S} & \textbf{S} & \textbf{S} & \todo{--}\\
+2 & There was a song performed on Britain's Got Talent called Rhythm Nation. & S & \textbf{S} & N & R & \todo{--}\\
+3 & Guillermo del Toro works in the film industry. & S & \textbf{S} & \textbf{S} & \textbf{S} & \todo{--}\\
+4 & Regina King performed the role of Erika Murphy. & S & R & N & \textbf{S} & \todo{--}\\
+5 & Fantastic Four (2005 film) was released on the 8th. & S & R & N & \textbf{S} & \todo{--}\\
+6 & Nicholas Brody is played by the actor of the same name. & R & S & N & \textbf{R} & \todo{--}\\
+7 & Jack Falahee died in 1989. & R & \textbf{R} & N & \textbf{R} & \todo{--}\\
+8 & Shawn Carlson is only a chemist. & R & N & N & \textbf{R} & \todo{--}\\
+9 & Uranium-235 was discovered by a Canadian-American squid. & R & N & \textbf{R} & N & \todo{--}\\
+10 & TakePart is a division of 20th Century Fox. & R & \textbf{R} & N & \textbf{R} & \todo{--}\\
+11 & Michaela Watkins is British. & N & \textbf{N} & \textbf{N} & R & \todo{--}\\
+12 & The Dark Tower has remained unreleased. & N & R & \textbf{N} & R & \todo{--}\\
+13 & The Chrysler Building was the world's tallest building for a while. & N & S & S & S & \todo{--}\\
+14 & Harvard University closed down permanently. & N & R & R & R & \todo{--}\\
+15 & Wilhelmina Slater is a fictional antagonist. & N & \textbf{N} & R & R & \todo{--}\\
 % /AUTO:claims_fever
 \bottomrule
 \end{tabular}

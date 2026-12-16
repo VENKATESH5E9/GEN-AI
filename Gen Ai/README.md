@@ -152,8 +152,9 @@ for every method. Accuracy, macro-F1 and recall in %. *p* is the exact McNemar t
 | SciFact | Agent + claim decomposition | **46.7** (20.0–73.3) | 48.3 | 63.3 | 76.7 | 76.7 | 4.9 | 10,437 | 351 | 1.00 |
 | FEVER | Closed-book LLM | **46.7** (20.0–73.3) | 46.9 | – | – | – | 1.0 | 516 | 15 | – |
 | FEVER | Single-shot RAG | **33.3** (13.3–60.0) | 34.5 | 30.0 | 30.0 | 30.0 | 1.0 | 1,234 | 46 | 0.69 |
+| FEVER | Tool-augmented agent | **53.3** (26.7–80.0) | 45.7 | 63.3 | 76.7 | 76.7 | 3.7 | 5,458 | 127 | 1.00 |
 
-_Partial: 2 of 8 conditions are still running and are not shown._
+_Partial: 1 of 8 conditions are still running and are not shown._
 <!-- /AUTO:MAIN -->
 
 ### Telugu and Hindi claims (accuracy / macro-F1, %)
