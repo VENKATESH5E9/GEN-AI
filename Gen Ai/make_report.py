@@ -58,6 +58,12 @@ def main() -> None:
                 cells = [f"{pct(idx[ds, l, m]['accuracy'])} / {pct(idx[ds, l, m]['macro_f1'])}"
                          if (ds, l, m) in idx else "–" for l in ("en", "te", "hi")]
                 ml.append(f"| {DS[ds]} | {idx[ds, 'en', m]['name']} | " + " | ".join(cells) + " |")
+    wanted = [(ds, "en", m) for ds in DS for m in ORDER]
+    wanted_ml = [(ds, l, m) for ds in DS for l in ("te", "hi") for m in ("closed_book", "agent_decomp")]
+    for table, keys in ((md, wanted), (ml, wanted_ml)):
+        left = sum(k not in idx for k in keys)
+        if left:
+            table += ["", f"_Partial: {left} of {len(keys)} conditions are still running and are not shown._"]
     readme = PROJECT_ROOT / "README.md"
     fill(readme, "MAIN", "\n".join(md), "<!-- AUTO:{} -->", "<!-- /AUTO:{} -->")
     fill(readme, "MULTILINGUAL", "\n".join(ml), "<!-- AUTO:{} -->", "<!-- /AUTO:{} -->")
