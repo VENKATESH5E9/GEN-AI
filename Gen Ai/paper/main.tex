@@ -12,10 +12,8 @@
 \usepackage{url}
 \usepackage[hidelinks]{hyperref}
 
-% Red text marks what is still missing. Remove \todo items before submission.
 % Result tables between the AUTO markers are written by `python make_report.py --tag local`
 % from results/summary_local.json; do not edit them by hand.
-\newcommand{\todo}[1]{\textcolor{red}{[#1]}}
 \newcommand{\supl}{\textsc{Sup}}
 \newcommand{\refu}{\textsc{Ref}}
 \newcommand{\nei}{\textsc{Nei}}
@@ -44,14 +42,12 @@ The agent chooses among a BM25 index of 5,183 research abstracts, Wikipedia, arX
 queries, and returns a three-way verdict that must cite retrieved evidence. Two extensions are implemented: splitting
 a claim into sub-claims before verification, and accepting claims in Telugu and Hindi. We compare the agent with a
 closed-book LLM and with single-shot retrieval-augmented generation (RAG), using a 4-billion-parameter open-weight model
-that runs on a laptop CPU. On a balanced sample of 15 SciFact claims, accuracy was 46.7\% closed-book, 60.0\% with
-single-shot RAG, 53.3\% with the agent and 46.7\% with the agent plus decomposition. None of these differences is
-statistically significant at this sample size, while the agent used about five times as many tokens as single-shot RAG.
-A retrieval study on
-188 SciFact claims shows that BM25 finds 87.0\% of the gold abstracts in the top five, but that the shortened abstracts given to the
-model contain a complete gold rationale in only 49.3\% of cases. Claim-level analysis also finds refutations supported by
-sources outside the benchmark corpus, which closed-corpus labels count as errors. How much evidence the model is shown may
-therefore matter as much as how the evidence is found.
+that runs on a laptop CPU. On balanced samples of 15 claims per dataset, the agent reached 53.3\% accuracy on both SciFact and FEVER. Single-shot RAG reached
+60.0\% and 33.3\%, and the closed-book LLM 46.7\% on both. None of these differences is statistically significant at this
+sample size. On FEVER, the agent's own queries raised evidence recall@5 from 30.0\% to 76.7\%, but it never answered \emph{not enough
+information}. A retrieval study on 188 SciFact claims shows that BM25 finds 87.0\% of the gold abstracts in the top five, while the
+shortened abstracts given to the model contain a complete gold rationale in only 49.3\% of cases. How much evidence the model is
+shown may therefore matter as much as how the evidence is found.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -370,11 +366,12 @@ sometimes be enough.
 
 Accuracy has a 95\% percentile-bootstrap interval from 2,000
 resamples, and methods are compared with the closed-book baseline by the exact McNemar test~\cite{mcnemar1947} on paired
-predictions. Time per claim is a median, because the laptop was suspended during one claim.
+predictions. Time per claim is a median, because the laptop was suspended during two claims.
 
 \subsection{Protocol}
 A malformed model output is retried up to twice, and a claim that still fails counts as wrong. No claim
-failed and no search raised an error in the completed runs. A pilot with another model on the same SciFact
+failed. In the FEVER run with decomposition, eight of the 55 searches, spread over four claims, ended in a network error, and the agent went on with its
+remaining results. No other search raised an error. A pilot with another model on the same SciFact
 sample led us to keep the end of each abstract instead of only its first 350 characters. This design choice is
 therefore not independent of the evaluation claims.
 
@@ -469,7 +466,7 @@ SciFact & Closed-book LLM & 46.7 (26.7--73.3) & 44.4 & -- & -- & -- & 1.0 & 562 
 FEVER & Closed-book LLM & 46.7 (20.0--73.3) & 46.9 & -- & -- & -- & 1.0 & 516 & 15\\
  & Single-shot RAG & 33.3 (13.3--60.0) & 34.5 & 30.0 & 30.0 & 30.0 & 1.0 & 1,234 & 46\\
  & Tool-augmented agent & 53.3 (26.7--80.0) & 45.7 & 63.3 & 76.7 & 76.7 & 3.7 & 5,458 & 127\\
- & Agent + decomposition & \multicolumn{8}{c}{\todo{run in progress}}\\
+ & Agent + decomposition & 53.3 (26.7--80.0) & 51.9 & 53.3 & 66.7 & 76.7 & 5.3 & 8,104 & 232\\
 % /AUTO:MAIN
 \bottomrule
 \end{tabular}
@@ -506,6 +503,7 @@ SciFact & Closed-book LLM & 100 & 20 & 33 & 57 & 80 & 67 & 29 & 40 & 33\\
 FEVER & Closed-book LLM & 60 & 60 & 60 & 33 & 40 & 36 & 50 & 40 & 44\\
  & Single-shot RAG & 67 & 40 & 50 & 33 & 20 & 25 & 22 & 40 & 29\\
  & Tool-augmented agent & 80 & 80 & 80 & 44 & 80 & 57 & 0 & 0 & 0\\
+ & Agent + decomposition & 75 & 60 & 67 & 57 & 80 & 67 & 25 & 20 & 22\\
 % /AUTO:perclass
 \bottomrule
 \end{tabular}
@@ -521,8 +519,17 @@ FEVER & Closed-book LLM & 60 & 60 & 60 & 33 & 40 & 36 & 50 & 40 & 44\\
 On FEVER, single-shot RAG (33.3\%) was below the closed-book model (46.7\%), again without a significant difference
 ($p=0.69$). Its recall was 30.0\%. The full claim is a poor query for Wikipedia search: for ``Jack Falahee died in 1989'' it returned pages
 about the year 1989 and the given name Jack, but not the actor. As a result, the method answered \nei{} for seven of the ten claims that
-have evidence. This is the setting in which an agent that writes its own queries could help most.
-\todo{Add the FEVER results of the two agent variants when the runs finish.}
+have evidence.
+
+Both agents were correct on eight FEVER claims (53.3\%), one more than the closed-book model and three more than single-shot RAG. These
+differences are not significant either ($p=1.00$ against the closed-book model; $p=0.51$ for the agent and $p=0.45$ for the agent with decomposition against single-shot
+RAG). The retrieval gain is clearer. By searching for the entity instead of the whole claim, the agent raised recall@5 from 30.0\% to 76.7\%, and found a gold page for eight of the ten claims
+that have evidence, compared with three for single-shot RAG. For the claim about Jack Falahee it searched for his name, found that he was born in 1989, and
+refuted the claim.
+
+The agent was correct on eight of the ten verifiable FEVER claims, but on none of the five \nei{} claims: it always gave a
+definite verdict. With decomposition, it was correct on seven verifiable claims and one \nei{} claim, so its macro-F1 is higher (51.9\% against 45.7\%) at the same
+accuracy. An agent that finds related text for almost any claim seems reluctant to say that the evidence is insufficient.
 
 \subsection{Effect of the Agent's Choices}
 Table~\ref{tab:tools} summarises tool use on SciFact. The agent made 41 searches for 15 claims and began with the scientific corpus
@@ -559,6 +566,8 @@ to choose a source includes freedom to choose the wrong one.
 The model rarely produced a typed verdict inside the loop. It answered in plain text for 14 of 15 claims, so the final call of
 Algorithm~\ref{alg:agent} made the decision. The guard in (\ref{eq:guard}) was never triggered on SciFact.
 
+On FEVER, the agent made 31 searches: 17 in Wikipedia, 10 on the web and four in arXiv.
+
 \subsection{Effect of Claim Decomposition}
 Decomposition raised the cost from 6,940 to 10,437 tokens per claim and did not improve accuracy. Most SciFact claims state
 a single finding, yet the model split 14 of the 15. Some sub-claims were trivial (``Subcutaneous fat depots
@@ -566,31 +575,15 @@ exist in the body''), and others introduced content that the claim does not cont
 on fast-twitch muscle became four statements, about strength, contraction, metabolism and recovery. The translation of
 one hypothesis into several also changed the searches: the first search went to Wikipedia for eight claims, compared with one
 for the plain agent, and the total rose from 41 to 64 searches. For the vCJD claim, the sub-claims asked how the disease is transmitted and
-how it is monitored. The agent then searched for those topics, missed the gold abstract, and changed a correct verdict to \nei{}. On
-this sample, decomposition added cost and noise, not accuracy.
+how it is monitored. The agent then searched for those topics, missed the gold abstract, and changed a correct verdict to \nei{}. 
 
-\subsection{Telugu and Hindi Claims}
-The agent accepts both languages, and the translated claims are released with the code. Table~\ref{tab:ml} compares the
-languages. \todo{Discuss the change from English to Telugu and Hindi when the runs finish.}
+On FEVER, decomposition left accuracy unchanged and raised the cost from 5,458 to 8,104 tokens per claim. It changed three verdicts. One
+correct verdict became \nei{}, one wrong verdict became a correct \nei{}, and one stayed wrong. Some sub-claims asked for details that the claim never
+states, such as the season in which a song was performed. On these samples, decomposition added cost without adding accuracy.
 
-\begin{table}[t]
-\caption{Accuracy / Macro-F1 (\%) by Claim Language}
-\label{tab:ml}
-\centering
-\setlength{\tabcolsep}{3.5pt}
-\begin{tabular}{llccc}
-\toprule
-Dataset & Method & English & Telugu & Hindi\\
-\midrule
-% AUTO:MULTILINGUAL
-SciFact & Closed-book & 46.7 / 44.4 & \todo{pending} & \todo{pending}\\
- & Agent + decomp. & 46.7 / 48.3 & \todo{pending} & \todo{pending}\\
-FEVER & Closed-book & 46.7 / 46.9 & \todo{pending} & \todo{pending}\\
- & Agent + decomp. & \todo{pending} & \todo{pending} & \todo{pending}\\
-% /AUTO:MULTILINGUAL
-\bottomrule
-\end{tabular}
-\end{table}
+\subsection{Telugu and Hindi Claims}\label{sec:ml}
+The agent accepts claims in both languages, and the 60 translated claims (15 per dataset and language) are released with the code. Their
+evaluation was not complete at the time of writing, so this paper reports no accuracy for Telugu or Hindi.
 
 \section{Discussion}\label{sec:discussion}
 \subsection{Where Errors Arise}
@@ -651,58 +644,20 @@ comic books. It refuted the claim, which is correct, and cited all five pages, a
 related to the claim. The label came from the model's knowledge, but the citations made it look grounded. A stronger guard would test
 whether the cited text entails the verdict, for example with a natural language inference model.
 
+The same claim shows the opposite cost. The agent with decomposition made no search and refuted the claim without citing anything. The guard changed
+the verdict to \nei{}, which counts as an error. This was the only time the guard acted. It did what it was designed to do, since the reader would have had nothing to check.
+
 \subsection{Label Noise in FEVER}
 Two FEVER claims labelled \nei{} also deserve care. ``The Chrysler Building was the world's tallest building for a while'' was judged
 supported, because the retrieved page states that it held the record for 11 months. ``Harvard University closed down permanently'' was judged refuted from pages
-describing its current activities. Both verdicts are reasonable, and both count as errors. The annotators' decisions depended on the sentences
+describing its current activities. Both agents reached the same two verdicts. They are reasonable, and they count as errors. The annotators' decisions depended on the sentences
 they were shown, so a system that reads more widely can disagree with them.
 
 \subsection{Model Confidence}
 The confidence stated by the model was not a useful warning. Single-shot RAG reported a mean confidence of 0.86 on wrong verdicts and 0.82
-on correct ones. The agent reported 0.91 and 0.96. The application therefore shows the sources next to the score, and
+on correct ones for SciFact. The agent reported 0.91 and 0.96 on SciFact, and 0.98 for both on FEVER. The application therefore shows the sources next to the score, and
 users should rely on the sources.
 
-\subsection{Cost}
-Fig.~\ref{fig:tokens} shows the tokens used for each claim. On SciFact, the agent used 12 times the tokens of the closed-book model and five times those of single-shot RAG. The
-median time per claim was 222\,s, compared with 20\,s and 58\,s. With a small local model and a corpus known to contain
-the evidence, single-shot RAG is the more economical choice.
-Spending more did not go with better answers: correct and wrong verdicts are spread over the same range of cost.
-
-\begin{figure}[t]
-\centering
-\includegraphics[width=\columnwidth]{figures/tokens.pdf}
-\caption{Tokens used per SciFact claim. Each mark is one claim.}
-\label{fig:tokens}
-\end{figure}
-
-\subsection{Practical Implications}
-Four lessons follow for anyone building a similar system on modest hardware. Start with one good retriever over a suitable
-collection, and add an agent only where a single query fails, as it did on Wikipedia. Show the model whole conclusions, even if this
-means fewer documents. Decompose a claim only when it clearly contains several statements. Finally, keep the trace: most of the
-findings in this section would be invisible in an accuracy table.
-
-\subsection{Limitations}
-\textbf{Sample and model.} With 15 claims per dataset, only large differences could be detected. The results come from one model, one
-sample and one seed, and a larger model may behave differently.
-
-\textbf{Design choices.} The evidence limit of 600 characters was set before its effect was measured, and it applies to every retrieval
-method. Their accuracy might be higher with longer passages. The agent shows four results per search and single-shot RAG five, so
-their recall at $k=5$ is not based on identical searches.
-
-\textbf{Evidence over time.} FEVER labels refer to a 2017 Wikipedia dump, while the system reads the current Wikipedia, so renamed pages
-lower the measured recall. Web results change, so agent runs cannot be repeated exactly.
-
-\textbf{Contamination.} Both benchmarks predate the model, and closed-book answers may reflect memorised data. Removing dataset-hosting
-sites from web results reduces, but cannot rule out, leakage through other pages.
-
-\textbf{Languages.} The Telugu and Hindi claims are machine translations, not claims written by native speakers.
-
-\subsection{Responsible Use}
-An automatic verdict can be wrong and still sound certain. The system is meant to assist a person who reads the cited
-sources, not to replace expert judgement, and it should not be used for medical decisions. Its sources can also be wrong: the agent does
-not yet rate their reliability.
-
-\section{Conclusion}\label{sec:conclusion}
 % Placed here so that both appendix tables print before the references.
 \begin{table*}[t]
 \caption{SciFact Claims and Predictions (S: Supported, R: Refuted, N: Not Enough Information; Bold: Correct). CB: Closed-Book, RAG: Single-Shot RAG,
@@ -745,30 +700,72 @@ A: Agent, A+D: Agent With Decomposition}
  & Claim & Gold & CB & RAG & A & A+D\\
 \midrule
 % AUTO:claims_fever
-1 & Men in Black II stars Will Smith. & S & \textbf{S} & \textbf{S} & \textbf{S} & \todo{--}\\
-2 & There was a song performed on Britain's Got Talent called Rhythm Nation. & S & \textbf{S} & N & R & \todo{--}\\
-3 & Guillermo del Toro works in the film industry. & S & \textbf{S} & \textbf{S} & \textbf{S} & \todo{--}\\
-4 & Regina King performed the role of Erika Murphy. & S & R & N & \textbf{S} & \todo{--}\\
-5 & Fantastic Four (2005 film) was released on the 8th. & S & R & N & \textbf{S} & \todo{--}\\
-6 & Nicholas Brody is played by the actor of the same name. & R & S & N & \textbf{R} & \todo{--}\\
-7 & Jack Falahee died in 1989. & R & \textbf{R} & N & \textbf{R} & \todo{--}\\
-8 & Shawn Carlson is only a chemist. & R & N & N & \textbf{R} & \todo{--}\\
-9 & Uranium-235 was discovered by a Canadian-American squid. & R & N & \textbf{R} & N & \todo{--}\\
-10 & TakePart is a division of 20th Century Fox. & R & \textbf{R} & N & \textbf{R} & \todo{--}\\
-11 & Michaela Watkins is British. & N & \textbf{N} & \textbf{N} & R & \todo{--}\\
-12 & The Dark Tower has remained unreleased. & N & R & \textbf{N} & R & \todo{--}\\
-13 & The Chrysler Building was the world's tallest building for a while. & N & S & S & S & \todo{--}\\
-14 & Harvard University closed down permanently. & N & R & R & R & \todo{--}\\
-15 & Wilhelmina Slater is a fictional antagonist. & N & \textbf{N} & R & R & \todo{--}\\
+1 & Men in Black II stars Will Smith. & S & \textbf{S} & \textbf{S} & \textbf{S} & \textbf{S}\\
+2 & There was a song performed on Britain's Got Talent called Rhythm Nation. & S & \textbf{S} & N & R & N\\
+3 & Guillermo del Toro works in the film industry. & S & \textbf{S} & \textbf{S} & \textbf{S} & \textbf{S}\\
+4 & Regina King performed the role of Erika Murphy. & S & R & N & \textbf{S} & N\\
+5 & Fantastic Four (2005 film) was released on the 8th. & S & R & N & \textbf{S} & \textbf{S}\\
+6 & Nicholas Brody is played by the actor of the same name. & R & S & N & \textbf{R} & \textbf{R}\\
+7 & Jack Falahee died in 1989. & R & \textbf{R} & N & \textbf{R} & \textbf{R}\\
+8 & Shawn Carlson is only a chemist. & R & N & N & \textbf{R} & \textbf{R}\\
+9 & Uranium-235 was discovered by a Canadian-American squid. & R & N & \textbf{R} & N & N\\
+10 & TakePart is a division of 20th Century Fox. & R & \textbf{R} & N & \textbf{R} & \textbf{R}\\
+11 & Michaela Watkins is British. & N & \textbf{N} & \textbf{N} & R & \textbf{N}\\
+12 & The Dark Tower has remained unreleased. & N & R & \textbf{N} & R & R\\
+13 & The Chrysler Building was the world's tallest building for a while. & N & S & S & S & S\\
+14 & Harvard University closed down permanently. & N & R & R & R & R\\
+15 & Wilhelmina Slater is a fictional antagonist. & N & \textbf{N} & R & R & R\\
 % /AUTO:claims_fever
 \bottomrule
 \end{tabular}
 \end{table*}
 
+\subsection{Cost}
+Fig.~\ref{fig:tokens} shows the tokens used for each claim. On SciFact, the agent used 12 times the tokens of the closed-book model and five times those of single-shot RAG. The
+median time per claim was 222\,s, compared with 20\,s and 58\,s. With a small local model and a corpus known to contain
+the evidence, single-shot RAG is the more economical choice.
+Spending more did not go with better answers: correct and wrong verdicts are spread over the same range of cost.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/tokens.pdf}
+\caption{Tokens used per SciFact claim. Each mark is one claim.}
+\label{fig:tokens}
+\end{figure}
+
+\subsection{Practical Implications}
+Four lessons follow for anyone building a similar system on modest hardware. Start with one good retriever over a suitable
+collection, and add an agent where a single query fails, as it did on Wikipedia. Show the model whole conclusions, even if this
+means fewer documents. Decompose a claim only when it clearly contains several statements. Finally, keep the trace: most of the
+findings in this section would be invisible in an accuracy table.
+
+\subsection{Limitations}
+\textbf{Sample and model.} With 15 claims per dataset, only large differences could be detected. The results come from one model, one
+sample and one seed, and a larger model may behave differently.
+
+\textbf{Design choices.} The evidence limit of 600 characters was set before its effect was measured, and it applies to every retrieval
+method. Their accuracy might be higher with longer passages. The agent shows four results per search and single-shot RAG five, so
+their recall at $k=5$ is not based on identical searches.
+
+\textbf{Evidence over time.} FEVER labels refer to a 2017 Wikipedia dump, while the system reads the current Wikipedia, so renamed pages
+lower the measured recall. Web results change, so agent runs cannot be repeated exactly.
+
+\textbf{Contamination.} Both benchmarks predate the model, and closed-book answers may reflect memorised data. Removing dataset-hosting
+sites from web results reduces, but cannot rule out, leakage through other pages.
+
+\textbf{Languages.} The Telugu and Hindi claims are machine translations, not claims written by native speakers.
+
+\subsection{Responsible Use}
+An automatic verdict can be wrong and still sound certain. The system is meant to assist a person who reads the cited
+sources, not to replace expert judgement, and it should not be used for medical decisions. Its sources can also be wrong: the agent does
+not yet rate their reliability.
+
+\section{Conclusion}\label{sec:conclusion}
 We presented a LangChain agent that checks scientific and technical claims with a research corpus, Wikipedia, arXiv and web
-search, and returns verdicts tied to cited evidence. On 15 SciFact claims with a 4-billion-parameter model, the agent reached
-53.3\% accuracy, against 60.0\% for single-shot RAG and 46.7\% for the closed-book model, with no significant difference and
-a much higher cost. Claim decomposition did not help on these mostly atomic claims.
+search, and returns verdicts tied to cited evidence. With a 4-billion-parameter model and 15 claims per dataset, the agent reached
+53.3\% accuracy on both SciFact and FEVER, against 60.0\% and 33.3\% for single-shot RAG and 46.7\% on both for the closed-book model. No difference was
+significant. The agent helped most in finding evidence on Wikipedia, where one query with the full claim often failed, and its main weakness was
+that it rarely admitted insufficient evidence. Claim decomposition raised the cost without raising accuracy.
 
 The analysis behind these numbers is the more useful result. BM25 alone retrieves 87.0\% of the gold abstracts in the top five, but the
 shortened text given to the model keeps a complete rationale in only 49.3\% of cases. Some apparent errors were refutations with relevant

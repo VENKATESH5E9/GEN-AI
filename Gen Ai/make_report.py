@@ -87,13 +87,16 @@ def main() -> None:
     for ds in DS:
         first = True
         for m, name in (("closed_book", "Closed-book"), ("agent_decomp", "Agent + decomp.")):
+            if any((ds, l, m) not in idx for l in ("en", "te", "hi")):
+                continue
             cells = [f"{pct(idx[ds, l, m]['accuracy'])} / {pct(idx[ds, l, m]['macro_f1'])}"
                      if (ds, l, m) in idx else "\\todo{pending}" for l in ("en", "te", "hi")]
             mrows.append(f"{DS[ds] if first else ''} & {name} & " + " & ".join(cells) + "\\\\")
             first = False
     paper = PROJECT_ROOT / "paper" / "main.tex"
     fill(paper, "MAIN", "\n".join(rows), "% AUTO:{}", "% /AUTO:{}")
-    fill(paper, "MULTILINGUAL", "\n".join(mrows), "% AUTO:{}", "% /AUTO:{}")
+    if mrows and "% AUTO:MULTILINGUAL" in paper.read_text(encoding="utf-8"):  # the table exists only once results do
+        fill(paper, "MULTILINGUAL", "\n".join(mrows), "% AUTO:{}", "% /AUTO:{}")
     print("README.md and paper/main.tex updated from", f"results/summary_{tag}.json")
 
 

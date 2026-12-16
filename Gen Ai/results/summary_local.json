@@ -247,6 +247,83 @@
       "p_vs_closed_book": 1.0
     },
     {
+      "dataset": "fever",
+      "lang": "en",
+      "method": "agent_decomp",
+      "name": "Agent + claim decomposition",
+      "n": 15,
+      "accuracy": 0.5333333333333333,
+      "macro_f1": 0.5185185185185185,
+      "per_class": {
+        "SUPPORTS": {
+          "precision": 0.75,
+          "recall": 0.6,
+          "f1": 0.6666666666666665,
+          "support": 5
+        },
+        "REFUTES": {
+          "precision": 0.5714285714285714,
+          "recall": 0.8,
+          "f1": 0.6666666666666666,
+          "support": 5
+        },
+        "NOT_ENOUGH_INFO": {
+          "precision": 0.25,
+          "recall": 0.2,
+          "f1": 0.22222222222222224,
+          "support": 5
+        }
+      },
+      "confusion": {
+        "SUPPORTS": {
+          "SUPPORTS": 3,
+          "REFUTES": 0,
+          "NOT_ENOUGH_INFO": 2
+        },
+        "REFUTES": {
+          "SUPPORTS": 0,
+          "REFUTES": 4,
+          "NOT_ENOUGH_INFO": 1
+        },
+        "NOT_ENOUGH_INFO": {
+          "SUPPORTS": 1,
+          "REFUTES": 3,
+          "NOT_ENOUGH_INFO": 1
+        }
+      },
+      "pred_distribution": {
+        "SUPPORTS": 4,
+        "NOT_ENOUGH_INFO": 4,
+        "REFUTES": 7
+      },
+      "evidence_recall": {
+        "1": 0.5333333333333333,
+        "5": 0.6666666666666667,
+        "10": 0.7666666666666667,
+        "all": 0.7666666666666667
+      },
+      "evidence_hit": {
+        "1": 0.6,
+        "5": 0.7,
+        "10": 0.8,
+        "all": 0.8
+      },
+      "avg_model_calls": 5.266666666666667,
+      "avg_tool_calls": 3.6666666666666665,
+      "avg_tokens": 8104.266666666666,
+      "median_latency_s": 232.32,
+      "downgraded": 1,
+      "tool_errors": 8,
+      "retries": 0,
+      "hit_call_limit": 0,
+      "accuracy_ci95": [
+        0.26666666666666666,
+        0.8
+      ],
+      "errors": 0,
+      "p_vs_closed_book": 1.0
+    },
+    {
       "dataset": "scifact",
       "lang": "en",
       "method": "closed_book",
