@@ -127,6 +127,17 @@ Claim text as the query over the 5,183 abstracts, for the 188 dev claims with go
 
 ![SciFact retrieval](results/figures/retrieval_scifact.png)
 
+#### Is the evidence actually shown to the model?
+
+`python analysis_scifact.py` checks whether a shortened abstract still contains a complete gold rationale (209 claim-abstract pairs):
+
+| Characters shown | Opening + end (used) | First characters only |
+|---|---|---|
+| 350 | 28.2% | 9.1% |
+| **600 (used)** | **49.3%** | 24.9% |
+| 1,000 | 83.7% | 57.9% |
+| 1,500 | 95.7% | 82.8% |
+
 ### Fact-checking
 
 Qwen3-4B-Instruct (4-bit) on a laptop CPU through Ollama, temperature 0, 5 claims per label (15 per dataset), same claims
@@ -164,6 +175,8 @@ Gen Ai/
 ├── evaluate.py            evaluation: datasets x languages x methods (resumable)
 ├── retrieval_eval.py      offline SciFact retrieval study
 ├── make_figures.py        charts for README / paper
+├── analysis_scifact.py    retrieval ablation and evidence-visibility study (no LLM)
+├── paper_assets.py        extra tables and figures of the paper
 ├── make_report.py         writes measured results into README and paper
 ├── Modelfile              local Ollama model definition
 ├── factcheck/

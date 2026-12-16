@@ -8,7 +8,7 @@ Files
   main.tex                           paper source
   IEEEtran.cls                       IEEE class file v1.8b
   figures/architecture.pdf           system architecture (Fig. 1)
-  figures/claims_scifact_local.pdf   predicted label per claim (Fig. 2)
+  figures/*.pdf                      all figures
 
 Red text in the PDF marks what is still missing (\todo in main.tex).
 Result tables between the AUTO markers are written by

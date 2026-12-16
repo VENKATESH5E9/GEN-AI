@@ -4,6 +4,8 @@
 \usepackage{amsmath,amssymb}
 \usepackage{graphicx}
 \usepackage{booktabs}
+\usepackage{array}
+\usepackage{fancyvrb}
 \usepackage{algorithm}
 \usepackage{algpseudocode}
 \usepackage{xcolor}
@@ -46,9 +48,11 @@ closed-book LLM and with single-shot retrieval-augmented generation (RAG), using
 that runs on a laptop CPU. On a balanced sample of 15 SciFact claims, accuracy was 46.7\% closed-book, 60.0\% with
 single-shot RAG, 53.3\% with the agent and 46.7\% with the agent plus decomposition. None of these differences is
 statistically significant at this sample size, while the agent used about five times as many tokens as single-shot RAG.
-Claim-level analysis shows that three of the agent's errors are refutations of claims labelled \emph{not enough
-information}, for which it cited sources outside the benchmark corpus. This suggests that closed-corpus labels can
-penalise open-domain retrieval.
+A retrieval study on
+188 SciFact claims shows that BM25 finds 87.0\% of the gold abstracts in the top five, but that the shortened abstracts given to the
+model contain a complete gold rationale in only 49.3\% of cases. Claim-level analysis also finds refutations supported by
+sources outside the benchmark corpus, which closed-corpus labels count as errors. How much evidence the model is shown may
+therefore matter as much as how the evidence is found.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -70,45 +74,113 @@ once, with the claim itself as the query. Claims differ in where their evidence 
 abstracts, a claim about a learning method needs arXiv, and a claim about a person needs an encyclopedia.
 
 Tool-using agents~\cite{yao2023react,schick2023toolformer} let the model decide what to search, where, and when to stop.
-This paper asks whether that freedom helps claim verification when the model is small enough to run without a GPU or a
-paid service. Our contributions are:
+They promise better coverage, but each extra step costs time and tokens and gives the model another chance to go wrong.
+Students, newsrooms and fact-checking groups with limited
+budgets may have only a small open-weight model and an ordinary computer. This paper studies that setting through
+four questions:
+\begin{itemize}
+\item[\textbf{Q1}] Does a tool-using agent verify claims more accurately than a closed-book LLM and than single-shot RAG?
+\item[\textbf{Q2}] Does splitting a claim into sub-claims help?
+\item[\textbf{Q3}] When a verdict is wrong, was the evidence not found, not shown to the model, or not understood?
+\item[\textbf{Q4}] Can the same agent check claims written in Telugu and Hindi?
+\end{itemize}
+
+Our contributions are:
 \begin{enumerate}
 \item a LangChain~\cite{chase2022langchain} agent with four retrieval tools, whose verdicts must cite retrieved items and
 pass a \emph{grounding guard};
 \item two extensions, claim decomposition and Telugu/Hindi input, built into the same agent;
 \item a comparison with closed-book and single-shot RAG baselines that reports label accuracy, macro-F1, evidence
 recall@$k$ and cost, with confidence intervals and paired tests;
-\item a claim-level error analysis that separates retrieval errors, reading errors and disagreements with the
+\item a retrieval study on all 188 SciFact development claims with gold evidence, including a measurement of
+\emph{evidence visibility}: how often the text shown to the model still contains the sentences that decide the claim;
+\item a claim-level error analysis that separates missing evidence, hidden evidence, misread evidence and disagreement with the
 benchmark's labels.
 \end{enumerate}
 Code, prompts, per-claim predictions and translated claims are public.\footnote{\url{https://github.com/VENKATESH5E9/GEN-AI}}
 
-\section{Related Work}
-\textbf{Claim verification.} Early work treated fact-checking as classification over claims and
-metadata~\cite{vlachos2014fact,wang2017liar}. FEVER~\cite{thorne2018fever} introduced large-scale verification against
-Wikipedia evidence, and SciFact~\cite{wadden2020scifact} moved the task to expert-written claims and research abstracts.
-Both fix the evidence collection in advance, whereas our agent also searches open sources.
+Section~\ref{sec:related} reviews related work. Section~\ref{sec:method} describes the system and
+Section~\ref{sec:setup} the experiments. Section~\ref{sec:results} reports results, Section~\ref{sec:discussion} analyses
+errors and limitations, and Section~\ref{sec:conclusion} concludes. The appendices give the prompts, every evaluated claim with its predictions,
+and a complete agent trace.
 
-\textbf{Retrieval and generation.} BM25~\cite{robertson2009bm25} is a widely used lexical ranking function, and dense
-retrievers~\cite{karpukhin2020dpr} match paraphrases. Self-RAG~\cite{asai2024selfrag} trains a model to decide when to
-retrieve, and IRCoT~\cite{trivedi2023ircot} interleaves retrieval with reasoning steps. We use prompting only, with no
-training.
+\section{Related Work}\label{sec:related}
+\subsection{Claim Verification Benchmarks}
+Early work treated fact-checking as classification over claims and metadata~\cite{vlachos2014fact,wang2017liar}.
+FEVER~\cite{thorne2018fever} introduced large-scale verification against Wikipedia evidence, with claims written by altering
+Wikipedia sentences. SciFact~\cite{wadden2020scifact} moved the task to expert-written claims and research abstracts, and
+annotates the sentences that justify each label. Both fix the evidence collection in advance. This makes evaluation
+repeatable, but it also means that a label describes what one collection says, not what is known. Our agent searches open
+sources as well, and Section~\ref{sec:discussion} shows where the two views conflict.
 
-\textbf{Agents and decomposition for factuality.} ProgramFC~\cite{pan2023programfc} turns a complex claim into a program
-of simpler steps. FacTool~\cite{chern2023factool} verifies generated text with external tools.
-FActScore~\cite{min2023factscore} and the search-augmented evaluator of Wei \textit{et al.}~\cite{wei2024longform} split
-long text into atomic facts and check each one. We study decomposition of single benchmark claims inside a tool-using
-agent.
+\subsection{Retrieval for Verification}
+BM25~\cite{robertson2009bm25} is a widely used lexical ranking function. Dense retrievers~\cite{karpukhin2020dpr} compare
+learned vectors and can match paraphrases. Reciprocal rank fusion~\cite{cormack2009rrf} combines ranked lists without training.
+Self-RAG~\cite{asai2024selfrag} trains a model to decide when to retrieve, and IRCoT~\cite{trivedi2023ircot} interleaves
+retrieval with reasoning steps. For scientific claims, CIBER~\cite{wang2025ciber} looks for both corroborating and refuting
+documents and measures how consistently an LLM answers different probes. Narayanan \textit{et al.}~\cite{narayanan2026hybrid}
+combine lexical and semantic retrieval with open-weight LLMs on claims from SciFact and CliniFact, and report that Qwen3 8B was the
+strongest of three LLMs. Our study uses a smaller model of the same family and adds open-domain tools.
 
-\textbf{Multilingual fact-checking.} X-FACT~\cite{gupta2021xfact} covers fact-checking in 25 languages, and Pikuliak
-\textit{et al.}~\cite{pikuliak2023multiclaim} study retrieval of previously checked claims across languages. We test whether an
-agent that reads English evidence can check claims posed in Telugu and Hindi.
+\subsection{LLM Agents for Fact-Checking}
+Quelle and Bovet~\cite{quelle2024perils} let LLM agents phrase queries, retrieve context and cite sources. They found that
+retrieved context helps and that accuracy varies with the language of the query and the veracity of the claim. FacTool~\cite{chern2023factool}
+detects factual errors in generated text with external tools. Cui \textit{et al.}~\cite{cui2025verifiable} give an agent web search,
+source-credibility and numerical-checking tools. Trinh \textit{et al.}~\cite{trinh2025robust} divide the work among four
+agents, for decomposition, query generation, evidence retrieval and the verdict, and evaluate on benchmarks that include SciFact. Gong
+\textit{et al.}~\cite{gong2026multi} combine a knowledge graph with web content and let an agent choose the next action. We
+use one agent with four simple tools, so that each tool's contribution can be read directly from its traces.
 
-\section{Proposed Method}
+\subsection{Claim Decomposition}
+ProgramFC~\cite{pan2023programfc} turns a complex claim into a program of simpler steps. SUCEA~\cite{liu2025sucea} segments
+adversarial claims and edits them while it retrieves. FActScore~\cite{min2023factscore} and the search-augmented evaluator of Wei
+\textit{et al.}~\cite{wei2024longform} split long text into atomic facts and check each one. Hu \textit{et al.}~\cite{hu2025dilemmas}
+ask when decomposition is worth it, and describe a trade-off between accuracy gains and the noise that decomposition introduces. Our results on
+mostly atomic scientific claims agree with the second half of that trade-off.
+
+\subsection{Multilingual and Indian-Language Fact-Checking}
+X-FACT~\cite{gupta2021xfact} covers fact-checking in 25 languages, and its best model reached an F-score of about 40\%.
+Pikuliak \textit{et al.}~\cite{pikuliak2023multiclaim} study retrieval of previously checked claims across languages, and
+MultiSynFact~\cite{chung2025multisynfact} generates multilingual claim--source pairs with LLMs. FactDRIL~\cite{singhal2021factdril}
+collects published fact-checks in Indian languages, including Hindi and Telugu. These resources do not pair Telugu or Hindi
+claims with scientific abstracts, so we translate benchmark claims and keep the English evidence.
+
+Table~\ref{tab:related} compares the closest systems with ours.
+
+\begin{table*}[t]
+\caption{Closest Related Systems and Their Relation to This Work}
+\label{tab:related}
+\centering
+\footnotesize
+\begin{tabular}{p{2.9cm}p{4.2cm}p{4.6cm}p{4.3cm}}
+\toprule
+Work & Evidence source & Main idea & Difference in this work\\
+\midrule
+Quelle and Bovet~\cite{quelle2024perils} & Retrieved context & Agents write queries and cite sources; effect of query language & Scientific corpus and
+arXiv; small local model\\
+FacTool~\cite{chern2023factool} & External tools, by task & Finds errors in generated text & Verifies given claims against benchmark labels\\
+Trinh \textit{et al.}~\cite{trinh2025robust} & Retrieved trusted sources & Four specialised agents & One agent, so each tool call is easy to
+trace\\
+Cui \textit{et al.}~\cite{cui2025verifiable} & Web sources & Credibility and numerical-checking tools & Adds scientific sources; no credibility score\\
+CIBER~\cite{wang2025ciber} & Scientific documents & Corroborating and refuting evidence; answer consistency & Agent chooses sources and queries\\
+Narayanan \textit{et al.}~\cite{narayanan2026hybrid} & SciFact, CliniFact & Hybrid retrieval and fusion of NLI with LLMs & Open-domain tools; measures
+evidence visibility\\
+ProgramFC~\cite{pan2023programfc} & Several evidence settings & Claim rewritten as a program & Free-form sub-claims given to a tool-using agent\\
+SUCEA~\cite{liu2025sucea} & Retrieved evidence & Iterative claim editing & Agent rewrites the query, not the claim\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Proposed Method}\label{sec:method}
 \subsection{Problem Formulation}
 Given a claim $c$ in English, Telugu or Hindi, the system returns a label $y\in\{\supl,\refu,\nei\}$ (supported, refuted,
 not enough information), a set $C$ of cited evidence items and a short rationale. Fig.~\ref{fig:arch} shows the
 architecture.
+
+The design follows three principles. First, a reader must be able to check every verdict, so each one carries identifiers
+of retrieved items. Second, the model must be replaceable: all LLM calls use one chat interface with tool calling, and the same code runs a local
+model or a hosted one. Third, failures must be visible. Failed searches, malformed outputs and verdicts changed by the guard are
+all logged per claim.
 
 \begin{figure*}[t]
 \centering
@@ -128,14 +200,49 @@ The agent has four tools, each taking a short query and returning up to four res
 are removed so that the agent cannot read a benchmark's answers. Links that hide their destination are also removed.
 \end{itemize}
 Each result is stored in an \emph{evidence registry} $\mathcal{R}$ under an identifier (E1, E2, \dots) in the order of
-retrieval, without duplicates. The LLM sees about 600 characters per item. Long abstracts are shortened to their opening
+retrieval, without duplicates. For the corpus tool, the score of a document $d$ for a query $q$ is
+\begin{equation}
+s(q,d)=\sum_{t\in q}\text{idf}(t)\,\frac{f_{t,d}\,(k_1+1)}{f_{t,d}+k_1\left(1-b+b\,\frac{|d|}{\overline{|d|}}\right)},
+\label{eq:bm25}
+\end{equation}
+where $f_{t,d}$ is the frequency of term $t$ in $d$, $|d|$ is the document length and $\overline{|d|}$ is the mean length.
+Queries and documents are lower-cased and stripped of common stop words.
+
+The LLM sees about 600 characters per item. Long abstracts are shortened to their opening
 and their last sentences, because the finding that decides a claim is usually stated at the end.
+Section~\ref{sec:visibility} measures how well this works.
 
 \subsection{Agent Loop}
 The system prompt describes what each tool covers, asks for short keyword queries and limits the number of searches. At
 each step the LLM either calls a tool or answers. The number of LLM calls in the loop is limited to $L=6$. If the loop ends
 without a structured verdict, one further call reads the registry and returns the label, confidence, cited identifiers
-and rationale as a typed object (Algorithm~\ref{alg:agent}).
+and rationale as a typed object (Algorithm~\ref{alg:agent}). Table~\ref{tab:verdict} lists its fields.
+
+The history grows with every search, and each call reads all of it. If $p$ is the length of the prompt and $e_j$ the length of
+the evidence returned by search $j$, a run with $n$ searches reads about
+\begin{equation}
+T(n)\approx\sum_{i=0}^{n}\Bigl(p+\sum_{j=1}^{i}e_j\Bigr)
+\label{eq:cost}
+\end{equation}
+input tokens. The cost therefore grows roughly with the square of the number of searches, which is why both the number of calls and the
+length of each item are limited.
+
+\begin{table}[t]
+\caption{Fields of the Typed Verdict}
+\label{tab:verdict}
+\centering
+\footnotesize
+\begin{tabular}{lp{5.4cm}}
+\toprule
+Field & Content\\
+\midrule
+label & supported, refuted or not enough information\\
+confidence & number between 0 and 1, stated by the model\\
+evidence\_ids & registry identifiers on which the verdict relies\\
+rationale & two or three sentences in English\\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \begin{algorithm}[t]
 \caption{Fact-checking agent with claim decomposition}\label{alg:agent}
@@ -178,53 +285,177 @@ separate translation system is used at inference time.
 \subsection{Baselines}
 The \emph{closed-book} baseline returns a typed verdict in one call without retrieval. \emph{Single-shot RAG} searches
 once with the claim as the query, retrieves five items (SciFact corpus for SciFact, Wikipedia for FEVER), and returns a
-cited verdict in one call with the same guard.
+cited verdict in one call with the same guard. The two baselines bracket the agent: the first shows what the
+model already knows, and the second shows what one fixed search adds.
 
-\section{Experimental Setup}
-\textbf{Data.} SciFact's labelled development set has 300 claims: 124 supported, 64 refuted and 112 without
-sufficient evidence. Gold evidence is the set of annotated abstracts, which 188 claims have. The FEVER paper development
-set has 9,999 claims, 3,333 per label; its gold evidence is the set of Wikipedia pages containing annotated sentences.
+\subsection{Implementation}
+The system is written in Python with LangChain~1.x. A Streamlit application accepts a claim in any of the three languages,
+shows the verdict with its cited sources and links, and displays the sequence of tool calls. It can also run all four methods side by side. The
+evaluation program saves each prediction as soon as it is made, so an interrupted run continues from the last completed
+claim. Sixteen offline tests run the real agent code against a scripted model server and cover tool calling, the call
+limit, the guard, retries and the metrics.
+
+\section{Experimental Setup}\label{sec:setup}
+\subsection{Data}
+Table~\ref{tab:data} summarises the two benchmarks. SciFact's labelled development set has 300 claims. Its gold evidence is the set of
+annotated abstracts, which 188 claims have. The FEVER paper development set has 9,999 claims, and its gold evidence is the
+set of Wikipedia pages that contain annotated sentences.
+
 From each dataset we drew a balanced sample of 15 claims, five per label, with a fixed seed of 42. All methods see the same
-claims. The sample is small because one agent run takes minutes per claim on our hardware. The same claims were translated into
-Telugu and Hindi by gpt-oss-120b~\cite{openai2025gptoss} at temperature 0. A native speaker has not reviewed the translations.
+claims, which Appendix~\ref{app:claims} lists in full. The sample is small because one agent run takes minutes per claim on our
+hardware. The same claims were translated into Telugu and Hindi by gpt-oss-120b~\cite{openai2025gptoss} at temperature 0, with
+the instruction to keep scientific terms, names and numbers accurate. A native speaker has not reviewed the translations.
 
-\textbf{Model.} Every method uses Qwen3-4B-Instruct~\cite{yang2025qwen3}, quantised to 4 bits, with an 8K context and
-temperature 0. It is served by Ollama on an Intel Core i5-1335U laptop with 16\,GB of memory and no discrete GPU.
+\begin{table}[t]
+\caption{Benchmarks Used}
+\label{tab:data}
+\centering
+\footnotesize
+\begin{tabular}{lcc}
+\toprule
+ & SciFact & FEVER\\
+\midrule
+Claims written by & experts & annotators\\
+Development claims & 300 & 9,999\\
+\quad supported & 124 & 3,333\\
+\quad refuted & 64 & 3,333\\
+\quad not enough information & 112 & 3,333\\
+Evidence collection & 5,183 abstracts & Wikipedia\\
+Unit of gold evidence & abstract & page\\
+Claims used, retrieval study & 188 & --\\
+Claims used, verification & 15 & 15\\
+\bottomrule
+\end{tabular}
+\end{table}
 
-\textbf{Metrics.} We report label accuracy and macro-F1. For a claim $i$ with gold evidence $G_i$ and the ranked list
+\subsection{Model and Settings}
+Every method uses Qwen3-4B-Instruct~\cite{yang2025qwen3}, quantised to 4 bits and served by Ollama on a laptop without a
+discrete GPU. Table~\ref{tab:settings} lists the settings. They are the same for all methods and both datasets.
+
+\begin{table}[t]
+\caption{Experimental Settings}
+\label{tab:settings}
+\centering
+\footnotesize
+\begin{tabular}{ll}
+\toprule
+Setting & Value\\
+\midrule
+Model & Qwen3-4B-Instruct, 4-bit\\
+Context window & 8,192 tokens\\
+Temperature & 0\\
+Processor, memory & Intel Core i5-1335U, 16\,GB\\
+LLM calls in the agent loop & at most 6\\
+Results per search & 4 (agent), 5 (single-shot RAG)\\
+Characters shown per result & about 600\\
+Sub-claims & at most 4\\
+Retries after malformed output & at most 2\\
+Sampling seed & 42\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Metrics}
+We report label accuracy and macro-F1, the unweighted mean of the F1 scores of the three labels:
+\begin{equation}
+\text{Macro-F1}=\frac{1}{3}\sum_{\ell}\frac{2P_\ell R_\ell}{P_\ell+R_\ell},
+\label{eq:f1}
+\end{equation}
+where $P_\ell$ and $R_\ell$ are the precision and recall of label $\ell$. For a claim $i$ with gold evidence $G_i$ and the ranked list
 $R_i^{k}$ of the first $k$ retrieved items from the gold source, evidence recall is
 \begin{equation}
 \text{Recall@}k=\frac{1}{|\mathcal{I}|}\sum_{i\in\mathcal{I}}\frac{|G_i\cap R_i^{k}|}{|G_i|},
 \label{eq:recall}
 \end{equation}
-where $\mathcal{I}$ is the set of claims with gold evidence. Accuracy has a 95\% percentile-bootstrap interval from 2,000
+where $\mathcal{I}$ is the set of claims with gold evidence.
+
+To separate retrieval from presentation, we also measure \emph{evidence visibility}. For each claim and gold abstract, SciFact gives
+one or more sets of sentences that are sufficient to decide the claim. A pair counts as visible if every sentence
+of at least one set survives intact in the shortened text given to the LLM. The measure is strict, because part of a sentence can
+sometimes be enough.
+
+Accuracy has a 95\% percentile-bootstrap interval from 2,000
 resamples, and methods are compared with the closed-book baseline by the exact McNemar test~\cite{mcnemar1947} on paired
 predictions. Time per claim is a median, because the laptop was suspended during one claim.
 
-\textbf{Protocol.} A malformed model output is retried up to twice, and a claim that still fails counts as wrong. No claim
+\subsection{Protocol}
+A malformed model output is retried up to twice, and a claim that still fails counts as wrong. No claim
 failed and no search raised an error in the completed runs. A pilot with another model on the same SciFact
 sample led us to keep the end of each abstract instead of only its first 350 characters. This design choice is
 therefore not independent of the evaluation claims.
 
-\section{Results}
+\section{Results}\label{sec:results}
 \subsection{Retrieval on SciFact}
-Table~\ref{tab:retrieval} isolates retrieval, using the claim as the query for all 188 claims with gold evidence. BM25 found
-87.0\% of the gold abstracts in the top five, and was ahead of TF-IDF up to $k=20$. Most SciFact evidence is therefore
-reachable with one lexical query, which leaves limited room for an agent to improve recall.
+Table~\ref{tab:retrieval} isolates retrieval, using the claim as the query for all 188 claims with gold evidence. BM25 over
+titles and abstracts found 87.0\% of the gold abstracts in the top five. Titles alone were clearly insufficient (60.1\%), while adding them
+to the abstracts raised recall@1 from 67.5\% to 69.6\%. Fusing BM25 with TF-IDF gave the best recall@1 and recall@3, but the
+intervals for recall@5 overlap and the gain is small. Most SciFact evidence is therefore reachable with one lexical query, which leaves limited
+room for an agent to improve recall.
 
 \begin{table}[t]
 \caption{Evidence Recall@$k$ (\%) on SciFact With the Claim as Query (188 Claims, 5,183 Abstracts)}
 \label{tab:retrieval}
 \centering
-\begin{tabular}{lcccccc}
+\footnotesize
+\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{lccccccc}
 \toprule
-Retriever & 1 & 3 & 5 & 10 & 20 & 50\\
+Retriever & 1 & 3 & 5 & 10 & 20 & 50 & 95\% CI, $k{=}5$\\
 \midrule
-TF-IDF & 62.6 & 79.8 & 85.6 & 89.6 & 92.9 & \textbf{96.4}\\
-BM25 & \textbf{69.6} & \textbf{82.6} & \textbf{87.0} & \textbf{93.6} & \textbf{94.4} & 95.4\\
+% AUTO:retrieval
+BM25, title only & 39.4 & 57.1 & 60.1 & 65.6 & 71.4 & 77.2 & 53.6--66.8\\
+BM25, abstract only & 67.5 & 82.1 & 87.3 & 91.3 & 92.8 & 94.2 & 82.5--91.8\\
+TF-IDF & 62.6 & 79.8 & 85.6 & 89.6 & 92.9 & \textbf{96.4} & 80.8--90.2\\
+BM25 & 69.6 & 82.6 & 87.0 & \textbf{93.6} & \textbf{94.4} & 95.4 & 82.3--91.4\\
+BM25 + TF-IDF (RRF) & \textbf{70.4} & \textbf{84.2} & \textbf{87.3} & 90.8 & \textbf{94.4} & 96.0 & 82.6--91.8\\
+% /AUTO:retrieval
 \bottomrule
 \end{tabular}
 \end{table}
+
+Recall is not uniform (Table~\ref{tab:groups}). Evidence for refuted claims was harder to find than evidence for supported claims: 79.9\%
+against 90.7\% in the top five. A refuted claim may use words that its evidence does not contain. Longer claims had higher recall at $k=5$ and
+$k=10$, since they offer more terms to match. The ten claims with several gold abstracts were the hardest, though this group is small.
+
+\begin{table}[t]
+\caption{BM25 Evidence Recall@$k$ (\%) by Type of Claim}
+\label{tab:groups}
+\centering
+\footnotesize
+\begin{tabular}{lcccc}
+\toprule
+Claims & $n$ & 1 & 5 & 10\\
+\midrule
+% AUTO:groups
+Supported claims & 124 & 74.7 & 90.7 & 95.4\\
+Refuted claims & 64 & 59.9 & 79.9 & 90.2\\
+Short (at most 9 terms) & 111 & 70.3 & 83.5 & 90.5\\
+Long (over 9 terms) & 77 & 68.6 & 92.1 & 98.1\\
+One gold abstract & 178 & 72.5 & 88.8 & 94.9\\
+Several gold abstracts & 10 & 19.2 & 55.8 & 69.5\\
+% /AUTO:groups
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Evidence Visibility}\label{sec:visibility}
+Finding an abstract is not the same as showing its evidence. The median SciFact abstract has 1,329 characters, and 97.2\%
+are longer than the 600 characters that our prompts allow. Of the 366 annotated rationale sentences, 53.8\% lie in the last third of the
+abstract and only 11.5\% in the first third. Cutting an abstract after its first characters therefore removes the part that
+matters most.
+
+Fig.~\ref{fig:visibility} measures the effect on all 209 pairs of a claim and a gold abstract. With 600 characters, keeping the opening and
+the end preserves a complete rationale in 49.3\% of pairs, about twice the 24.9\% of a plain cut. Even so, half of the pairs lose
+at least part of the rationale. At 1,500 characters the share rises to 95.7\%. This result was obtained after the verification runs had
+started, so those runs use the 600-character limit.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/visibility.pdf}
+\caption{Share of claim--abstract pairs in which a complete gold rationale survives shortening (209 pairs). Our system keeps the opening
+and the end of each abstract.}
+\label{fig:visibility}
+\end{figure}
 
 \subsection{Verification Accuracy}
 \begin{table*}[t]
@@ -254,34 +485,94 @@ Table~\ref{tab:main} gives the main comparison. On SciFact, single-shot RAG was 
 claims), followed by the agent (53.3\%, eight claims). The closed-book model and the agent with decomposition were both
 correct on seven claims (46.7\%). The confidence intervals overlap widely, and no retrieval method differs significantly from
 the closed-book model (McNemar $p=0.69$ for single-shot RAG and $p=1.00$ for both agents). These results do not show that the
-agent is better or worse than single-shot RAG.
+agent is better or worse than single-shot RAG, and Q1 remains open at this sample size.
 
-Retrieval changed which claims were answered correctly. The closed-book model recognised only one of the five supported
-claims and answered \nei{} for the other four. Single-shot RAG and the agent each recognised three. No method labelled a
-refuted or \nei{} claim as supported.
+Table~\ref{tab:perclass} and Fig.~\ref{fig:confusion} show where the methods differ. The closed-book model recognised only one of the five
+supported claims and answered \nei{} for the other four, while single-shot RAG and the agent each recognised three. On refuted claims the order is
+reversed: the closed-book model found four of five and every retrieval method three. No method labelled a refuted or \nei{} claim
+as supported. The main confusion is in the bottom row of each matrix, where \nei{} claims are labelled refuted.
+
+\begin{table*}[t]
+\caption{Precision (P), Recall (R) and F1 (\%) per Label on English Claims (Five Claims per Label)}
+\label{tab:perclass}
+\centering
+\footnotesize
+\begin{tabular}{llccccccccc}
+\toprule
+ & & \multicolumn{3}{c}{Supported} & \multicolumn{3}{c}{Refuted} & \multicolumn{3}{c}{Not enough information}\\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(lr){9-11}
+Dataset & Method & P & R & F1 & P & R & F1 & P & R & F1\\
+\midrule
+% AUTO:perclass
+SciFact & Closed-book LLM & 100 & 20 & 33 & 57 & 80 & 67 & 29 & 40 & 33\\
+ & Single-shot RAG & 100 & 60 & 75 & 60 & 60 & 60 & 43 & 60 & 50\\
+ & Tool-augmented agent & 100 & 60 & 75 & 50 & 60 & 55 & 33 & 40 & 36\\
+ & Agent + decomposition & 100 & 40 & 57 & 50 & 60 & 55 & 29 & 40 & 33\\
+\midrule
+FEVER & Closed-book LLM & 60 & 60 & 60 & 33 & 40 & 36 & 50 & 40 & 44\\
+ & Single-shot RAG & 67 & 40 & 50 & 33 & 20 & 25 & 22 & 40 & 29\\
+% /AUTO:perclass
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/confusion.pdf}
+\caption{Confusion matrices on the 15 SciFact claims. Rows are gold labels and columns are predictions.}
+\label{fig:confusion}
+\end{figure*}
 
 On FEVER, single-shot RAG (33.3\%) was below the closed-book model (46.7\%), again without a significant difference
-($p=0.69$). Its recall was 30.0\%: the full claim is a poor query for Wikipedia search, and it answered \nei{} for seven of the ten
-claims that have evidence. This is the setting in which an agent that writes its own queries could help most.
+($p=0.69$). Its recall was 30.0\%. The full claim is a poor query for Wikipedia search: for ``Jack Falahee died in 1989'' it returned pages
+about the year 1989 and the given name Jack, but not the actor. As a result, the method answered \nei{} for seven of the ten claims that
+have evidence. This is the setting in which an agent that writes its own queries could help most.
 \todo{Add the FEVER results of the two agent variants when the runs finish.}
 
 \subsection{Effect of the Agent's Choices}
-The agent made 41 searches for the 15 SciFact claims: 15 in the scientific corpus, 13 in arXiv, 10 on the web and three in
-Wikipedia. It started with the scientific corpus for 12 claims. Its recall@5 (76.7\%) was lower than that of single-shot RAG
-(86.7\%), because its rewritten queries missed a gold abstract that the full claim retrieved. Finding the evidence did not
-guarantee a correct label: when a gold abstract had been retrieved, single-shot RAG was correct for five of nine claims and
-the agent for five of eight. Reading the evidence, more than finding it, limited this small model on SciFact.
+Table~\ref{tab:tools} summarises tool use on SciFact. The agent made 41 searches for 15 claims and began with the scientific corpus
+for 12 of them, which is the appropriate choice for this dataset. It also made 13 arXiv searches, although arXiv covers little
+biomedical work. Five of its 10 web searches returned no usable result, so the free web search was the least reliable tool.
+
+\begin{table}[t]
+\caption{Tool Use on 15 SciFact Claims (Number of Searches)}
+\label{tab:tools}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llccccc}
+\toprule
+Method & Count & Corpus & Wiki. & arXiv & Web & Total\\
+\midrule
+% AUTO:tools
+Tool-augmented agent & searches & 15 & 3 & 13 & 10 & 41\\
+ & first search & 12 & 1 & 2 & 0 & 15\\
+ & empty & 0 & 0 & 0 & 5 & 5\\
+\midrule
+Agent + decomposition & searches & 21 & 19 & 18 & 6 & 64\\
+ & first search & 6 & 8 & 1 & 0 & 15\\
+ & empty & 0 & 0 & 0 & 1 & 1\\
+% /AUTO:tools
+\bottomrule
+\end{tabular}
+\end{table}
+
+The agent's recall@5 (76.7\%) was lower than that of single-shot RAG (86.7\%). The whole gap comes from one claim about APOE4 in
+neurons. The agent searched only arXiv, received papers on computational models of the brain, and stopped with the verdict \nei{}. Freedom
+to choose a source includes freedom to choose the wrong one.
 
 The model rarely produced a typed verdict inside the loop. It answered in plain text for 14 of 15 claims, so the final call of
-Algorithm~\ref{alg:agent} made the decision. The guard in (\ref{eq:guard}) was never triggered.
-Five of the 10 web searches returned no usable result, so the free web search was the least reliable tool.
+Algorithm~\ref{alg:agent} made the decision. The guard in (\ref{eq:guard}) was never triggered on SciFact.
 
 \subsection{Effect of Claim Decomposition}
 Decomposition raised the cost from 6,940 to 10,437 tokens per claim and did not improve accuracy. Most SciFact claims state
 a single finding, yet the model split 14 of the 15. Some sub-claims were trivial (``Subcutaneous fat depots
 exist in the body''), and others introduced content that the claim does not contain. The claim that tirasemtiv has no effect
-on fast-twitch muscle became four statements, about strength, contraction, metabolism and recovery. Decomposition also
-moved the first search from the scientific corpus to Wikipedia for eight claims.
+on fast-twitch muscle became four statements, about strength, contraction, metabolism and recovery. The translation of
+one hypothesis into several also changed the searches: the first search went to Wikipedia for eight claims, compared with one
+for the plain agent, and the total rose from 41 to 64 searches. For the vCJD claim, the sub-claims asked how the disease is transmitted and
+how it is monitored. The agent then searched for those topics, missed the gold abstract, and changed a correct verdict to \nei{}. The answer to Q2 on
+this sample is that decomposition added cost and noise, not accuracy.
 
 \subsection{Telugu and Hindi Claims}
 The agent accepts both languages, and the translated claims are released with the code. Table~\ref{tab:ml} compares the
@@ -306,7 +597,35 @@ FEVER & Closed-book & 46.7 / 46.9 & \todo{pending} & \todo{pending}\\
 \end{tabular}
 \end{table}
 
-\section{Discussion}
+\section{Discussion}\label{sec:discussion}
+\subsection{Where Errors Arise}
+Q3 asks at which stage a verdict fails. Table~\ref{tab:stages} groups the ten SciFact claims that have gold evidence by what
+the model could see. For single-shot RAG, a gold abstract was retrieved for nine claims, but a complete rationale was visible for only
+one of them. Every retrieval method was correct on that claim. When the abstract was retrieved but its rationale was cut, the
+methods were correct on three or four claims of seven or eight.
+
+\begin{table}[t]
+\caption{Correct Verdicts by Evidence Stage (10 SciFact Claims With Gold Evidence; Correct / Claims)}
+\label{tab:stages}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccc}
+\toprule
+Method & Not retrieved & Retrieved, cut & Retrieved, visible\\
+\midrule
+Single-shot RAG & 1 / 1 & 4 / 8 & 1 / 1\\
+Tool-augmented agent & 1 / 2 & 4 / 7 & 1 / 1\\
+Agent + decomposition & 1 / 2 & 3 / 7 & 1 / 1\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+These counts are too small for a conclusion about cause, and a cut rationale can still contain enough to decide. They do show that a
+wrong verdict on a retrieved abstract should not be read as a failure to understand it. In this system the decisive sentence had often
+been removed before the model saw it. The clearest next experiment is to show longer passages, which a larger context
+window or sentence-level retrieval would allow.
+
 \begin{figure}[t]
 \centering
 \includegraphics[width=\columnwidth]{figures/claims_scifact_local.pdf}
@@ -330,26 +649,217 @@ in the UK are asymptomatic carriers of vCJD infection, after one corpus search a
 a prevalence of about 1 in 2,000 implies far fewer than 1,000 carriers. For a population above 60 million, that rate implies
 more than 30,000. The verdict was right and the arithmetic was wrong, which a reader of the label alone would not notice.
 
+\subsection{What the Guard Does Not Catch}
+The grounding guard checks that a citation exists, not that it is relevant. One FEVER claim states that uranium-235 was discovered by a
+``Canadian-American squid''. Single-shot RAG retrieved pages about the music industry, the 2008 financial crisis and
+comic books. It refuted the claim, which is correct, and cited all five pages, although its own rationale said that none of them
+related to the claim. The label came from the model's knowledge, but the citations made it look grounded. A stronger guard would test
+whether the cited text entails the verdict, for example with a natural language inference model.
+
+\subsection{Label Noise in FEVER}
+Two FEVER claims labelled \nei{} also deserve care. ``The Chrysler Building was the world's tallest building for a while'' was judged
+supported, because the retrieved page states that it held the record for 11 months. ``Harvard University closed down permanently'' was judged refuted from pages
+describing its current activities. Both verdicts are reasonable, and both count as errors. The annotators' decisions depended on the sentences
+they were shown, so a system that reads more widely can disagree with them.
+
+\subsection{Model Confidence}
+The confidence stated by the model was not a useful warning. Single-shot RAG reported a mean confidence of 0.86 on wrong verdicts and 0.82
+on correct ones. The agent reported 0.91 and 0.96. The application therefore shows the sources next to the score, and
+users should rely on the sources.
+
 \subsection{Cost}
-On SciFact, the agent used 12 times the tokens of the closed-book model and five times those of single-shot RAG. The
+Fig.~\ref{fig:tokens} shows the tokens used for each claim. On SciFact, the agent used 12 times the tokens of the closed-book model and five times those of single-shot RAG. The
 median time per claim was 222\,s, compared with 20\,s and 58\,s. With a small local model and a corpus known to contain
 the evidence, single-shot RAG is the more economical choice.
+Spending more did not go with better answers: correct and wrong verdicts are spread over the same range of cost.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/tokens.pdf}
+\caption{Tokens used per SciFact claim. Each mark is one claim.}
+\label{fig:tokens}
+\end{figure}
+
+\subsection{Practical Implications}
+Four lessons follow for anyone building a similar system on modest hardware. Start with one good retriever over a suitable
+collection, and add an agent only where a single query fails, as it did on Wikipedia. Show the model whole conclusions, even if this
+means fewer documents. Decompose a claim only when it clearly contains several statements. Finally, keep the trace: most of the
+findings in this section would be invisible in an accuracy table.
 
 \subsection{Limitations}
-With 15 claims per dataset, only large differences could be detected, and the results come from one model, one sample and one
-seed. FEVER labels refer to a 2017 Wikipedia dump, while the system reads the current Wikipedia, so renamed pages
-lower the measured recall. Web results change, so agent runs cannot be repeated exactly. Both benchmarks predate the model, and
-closed-book answers may reflect memorised data. The Telugu and Hindi claims are machine translations, not claims
-written by native speakers.
+\textbf{Sample and model.} With 15 claims per dataset, only large differences could be detected. The results come from one model, one
+sample and one seed, and a larger model may behave differently.
 
-\section{Conclusion}
+\textbf{Design choices.} The evidence limit of 600 characters was set before its effect was measured, and it applies to every retrieval
+method. Their accuracy might be higher with longer passages. The agent shows four results per search and single-shot RAG five, so
+their recall at $k=5$ is not based on identical searches.
+
+\textbf{Evidence over time.} FEVER labels refer to a 2017 Wikipedia dump, while the system reads the current Wikipedia, so renamed pages
+lower the measured recall. Web results change, so agent runs cannot be repeated exactly.
+
+\textbf{Contamination.} Both benchmarks predate the model, and closed-book answers may reflect memorised data. Removing dataset-hosting
+sites from web results reduces, but cannot rule out, leakage through other pages.
+
+\textbf{Languages.} The Telugu and Hindi claims are machine translations, not claims written by native speakers.
+
+\subsection{Responsible Use}
+An automatic verdict can be wrong and still sound certain. The system is meant to assist a person who reads the cited
+sources, not to replace expert judgement, and it should not be used for medical decisions. Its sources can also be wrong: the agent does
+not yet rate their reliability.
+
+\section{Conclusion}\label{sec:conclusion}
 We presented a LangChain agent that checks scientific and technical claims with a research corpus, Wikipedia, arXiv and web
 search, and returns verdicts tied to cited evidence. On 15 SciFact claims with a 4-billion-parameter model, the agent reached
 53.3\% accuracy, against 60.0\% for single-shot RAG and 46.7\% for the closed-book model, with no significant difference and
-a much higher cost. Claim decomposition did not help on these mostly atomic claims. The per-claim traces point to reading
-of evidence, not retrieval, as the main weakness on SciFact, and show that closed-corpus labels can conflict with evidence
-found on the open web. Next steps are larger samples, stronger models, decomposition applied only to compound claims, and
-claims written by native Telugu and Hindi speakers.
+a much higher cost. Claim decomposition did not help on these mostly atomic claims.
+
+The analysis behind these numbers is the more useful result. BM25 alone retrieves 87.0\% of the gold abstracts in the top five, but the
+shortened text given to the model keeps a complete rationale in only 49.3\% of cases. Some apparent errors were refutations with relevant
+evidence from outside the benchmark, and one correct verdict rested on irrelevant citations. Evaluations of evidence-based systems should
+therefore report what the model was shown, not only what was retrieved and which label was produced.
+
+Next steps are longer evidence passages, larger samples, stronger models, a guard that tests entailment, decomposition applied
+only to compound claims, and claims written by native Telugu and Hindi speakers.
+
+\appendices
+\section{Prompts}\label{app:prompts}
+All prompts include the same definition of the labels: ``SUPPORTS = the evidence clearly confirms the claim; REFUTES = the evidence
+clearly contradicts it; NOT\_ENOUGH\_INFO = no evidence found, evidence is only loosely related, or it is insufficient to
+decide.'' The agent's system prompt follows, with line breaks added.
+\begin{Verbatim}[fontsize=\scriptsize]
+You are an evidence-retrieving fact-checking agent
+for scientific and technical claims.
+
+Use the search tools to collect evidence before
+deciding:
+- search_scientific_corpus: biomedical /
+  life-science research abstracts
+- search_arxiv: computer science, AI, physics,
+  maths and engineering papers
+- search_wikipedia: entities, history, general
+  encyclopedic facts
+- web_search: anything else, recent facts,
+  technical documentation
+Write short keyword queries (not the full claim).
+If a search returns nothing useful, rephrase or try
+another tool. Make at most 5 searches in total.
+
+[label definitions]
+Every SUPPORTS or REFUTES verdict must cite the
+evidence ids (E1, E2, ...) shown in the tool
+results.
+The claim may be written in Telugu or Hindi. If so,
+first translate it into English and use English
+search queries. Always write the rationale in
+English.
+When you have enough evidence, or after 5 searches,
+give the final verdict.
+\end{Verbatim}
+The decomposition prompt is:
+\begin{Verbatim}[fontsize=\scriptsize]
+Split the claim into 2-4 atomic, self-contained
+factual sub-claims that together are equivalent to
+the claim. Write them in English (translate if
+needed). If the claim is already atomic, return it
+(in English) as the only sub-claim.
+\end{Verbatim}
+
+\section{Evaluated Claims and Predictions}\label{app:claims}
+Tables~\ref{tab:claims1} and~\ref{tab:claims2} list every evaluated claim, as worded in the benchmarks, with its gold label and the
+prediction of each method.
+
+\begin{table*}[t]
+\caption{SciFact Claims and Predictions (S: Supported, R: Refuted, N: Not Enough Information; Bold: Correct). CB: Closed-Book, RAG: Single-Shot RAG,
+A: Agent, A+D: Agent With Decomposition}
+\label{tab:claims1}
+\centering
+\footnotesize
+\begin{tabular}{rp{11.6cm}ccccc}
+\toprule
+ & Claim & Gold & CB & RAG & A & A+D\\
+\midrule
+% AUTO:claims_scifact
+1 & Subcutaneous fat depots undergo extensive browning processes after cold exposure. & S & N & \textbf{S} & \textbf{S} & N\\
+2 & APOE4 expression in iPSC-derived neurons increases AlphaBeta production and tau phosphorylation causing GABA neuron degeneration. & S & N & N & N & N\\
+3 & Lupus-prone mice infected with curliproducing bacteria have higher autoantibody titers compared to controls. & S & N & \textbf{S} & \textbf{S} & \textbf{S}\\
+4 & Glycolysis is one of the primary glycometabolic pathways in cells. & S & \textbf{S} & \textbf{S} & \textbf{S} & \textbf{S}\\
+5 & Enhanced early production of inflammatory chemokines improves viral control in the lung. & S & N & N & N & N\\
+6 & Reduced responsiveness to interleukin-2 in regulatory T cells is associated with greater resistance to autoimmune diseases such as Type 1 Diabetes. & R & \textbf{R} & \textbf{R} & \textbf{R} & \textbf{R}\\
+7 & A total of 1,000 people in the UK are asymptomatic carriers of vCJD infection. & R & \textbf{R} & N & \textbf{R} & N\\
+8 & Tirasemtiv has no effect on fast-twitch muscle. & R & \textbf{R} & N & N & N\\
+9 & Increased vessel density along with a reduction in fibrosis decreases the efficacy of chemotherapy treatments. & R & \textbf{R} & \textbf{R} & \textbf{R} & \textbf{R}\\
+10 & The risk of male prisoners harming themselves is ten times that of female prisoners. & R & N & \textbf{R} & N & \textbf{R}\\
+11 & The binding orientation of the ML-SA1 activator at hTRPML2 is different from the binding orientation of the ML-SA1 activator at hTRPML1. & N & \textbf{N} & \textbf{N} & \textbf{N} & \textbf{N}\\
+12 & Crossover hot spots are not found within gene promoters in Saccharomyces cerevisiae. & N & R & \textbf{N} & R & R\\
+13 & CRP is not predictive of postoperative mortality following Coronary Artery Bypass Graft (CABG) surgery. & N & R & R & R & R\\
+14 & The treatment of cancer patients with co-IR blockade does not cause any adverse autoimmune events. & N & R & R & R & R\\
+15 & N-terminal cleavage reduces success identifying transcription start sites. & N & \textbf{N} & \textbf{N} & \textbf{N} & \textbf{N}\\
+% /AUTO:claims_scifact
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table*}[t]
+\caption{FEVER Claims and Predictions (Abbreviations as in Table~\ref{tab:claims1})}
+\label{tab:claims2}
+\centering
+\footnotesize
+\begin{tabular}{rp{11.6cm}ccccc}
+\toprule
+ & Claim & Gold & CB & RAG & A & A+D\\
+\midrule
+% AUTO:claims_fever
+1 & Men in Black II stars Will Smith. & S & \textbf{S} & \textbf{S} & \todo{--} & \todo{--}\\
+2 & There was a song performed on Britain's Got Talent called Rhythm Nation. & S & \textbf{S} & N & \todo{--} & \todo{--}\\
+3 & Guillermo del Toro works in the film industry. & S & \textbf{S} & \textbf{S} & \todo{--} & \todo{--}\\
+4 & Regina King performed the role of Erika Murphy. & S & R & N & \todo{--} & \todo{--}\\
+5 & Fantastic Four (2005 film) was released on the 8th. & S & R & N & \todo{--} & \todo{--}\\
+6 & Nicholas Brody is played by the actor of the same name. & R & S & N & \todo{--} & \todo{--}\\
+7 & Jack Falahee died in 1989. & R & \textbf{R} & N & \todo{--} & \todo{--}\\
+8 & Shawn Carlson is only a chemist. & R & N & N & \todo{--} & \todo{--}\\
+9 & Uranium-235 was discovered by a Canadian-American squid. & R & N & \textbf{R} & \todo{--} & \todo{--}\\
+10 & TakePart is a division of 20th Century Fox. & R & \textbf{R} & N & \todo{--} & \todo{--}\\
+11 & Michaela Watkins is British. & N & \textbf{N} & \textbf{N} & \todo{--} & \todo{--}\\
+12 & The Dark Tower has remained unreleased. & N & R & \textbf{N} & \todo{--} & \todo{--}\\
+13 & The Chrysler Building was the world's tallest building for a while. & N & S & S & \todo{--} & \todo{--}\\
+14 & Harvard University closed down permanently. & N & R & R & \todo{--} & \todo{--}\\
+15 & Wilhelmina Slater is a fictional antagonist. & N & \textbf{N} & R & \todo{--} & \todo{--}\\
+% /AUTO:claims_fever
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Example Agent Trace}\label{app:trace}
+The trace below is the agent's complete run on SciFact claim 9, whose gold label is refuted.
+
+\textbf{Claim.} Increased vessel density along with a reduction in fibrosis decreases the efficacy of chemotherapy treatments.
+
+\textbf{Step 1.} Tool: scientific corpus. Query: ``vessel density fibrosis chemotherapy efficacy''. Four results (E1--E4).
+
+\textbf{Step 2.} Tool: arXiv. Query: ``tumor vessel density fibrosis chemotherapy response''. Four results (E5--E8).
+
+\textbf{Step 3.} Tool: web search. Query: ``does increased vessel density improve chemotherapy delivery in tumors''. No results.
+
+\textbf{Verdict.} Refuted, citing E1, which is the gold abstract.
+
+\textbf{Rationale (summarised).} In a mouse model of pancreatic cancer, inhibiting Hedgehog signalling reduced tumour stroma, increased the
+density of vessels and raised the concentration of gemcitabine in the tumour, and the disease stabilised for a time. This points to better,
+not worse, delivery of chemotherapy.
+
+\section{Reproducing the Results}
+The repository contains the code, the translated claims and the raw predictions. With Ollama installed, the following commands
+rebuild the model, run the experiments, and regenerate the tables and figures.
+\begin{Verbatim}[fontsize=\scriptsize]
+ollama create factcheck-qwen3-4b -f Modelfile
+python retrieval_eval.py
+python analysis_scifact.py
+python evaluate.py --provider ollama --tag local
+python evaluate.py --provider ollama --tag local \
+       --langs en te hi
+python make_figures.py
+python make_report.py  --tag local
+python paper_assets.py --tag local
+\end{Verbatim}
 
 \begin{thebibliography}{00}
 \bibitem{guo2022survey} Z. Guo, M. Schlichtkrull, and A. Vlachos, ``A survey on automated fact-checking,'' \textit{Trans. Assoc. Comput. Linguistics}, vol.~10, pp.~178--206, 2022, doi: 10.1162/tacl\_a\_00454.
@@ -366,14 +876,25 @@ claims written by native Telugu and Hindi speakers.
 \bibitem{wang2017liar} W. Y. Wang, ```Liar, liar pants on fire': A new benchmark dataset for fake news detection,'' in \textit{Proc. ACL}, 2017, pp.~422--426, doi: 10.18653/v1/P17-2067.
 \bibitem{robertson2009bm25} S. Robertson and H. Zaragoza, ``The probabilistic relevance framework: BM25 and beyond,'' \textit{Found. Trends Inf. Retr.}, vol.~3, no.~4, pp.~333--389, 2009, doi: 10.1561/1500000019.
 \bibitem{karpukhin2020dpr} V. Karpukhin \textit{et al.}, ``Dense passage retrieval for open-domain question answering,'' in \textit{Proc. EMNLP}, 2020, pp.~6769--6781, doi: 10.18653/v1/2020.emnlp-main.550.
+\bibitem{cormack2009rrf} G. V. Cormack, C. L. A. Clarke, and S. Buettcher, ``Reciprocal rank fusion outperforms Condorcet and individual rank learning methods,'' in \textit{Proc. SIGIR}, 2009, pp.~758--759, doi: 10.1145/1571941.1572114.
 \bibitem{asai2024selfrag} A. Asai, Z. Wu, Y. Wang, A. Sil, and H. Hajishirzi, ``Self-RAG: Learning to retrieve, generate, and critique through self-reflection,'' in \textit{Proc. ICLR}, 2024.
 \bibitem{trivedi2023ircot} H. Trivedi, N. Balasubramanian, T. Khot, and A. Sabharwal, ``Interleaving retrieval with chain-of-thought reasoning for knowledge-intensive multi-step questions,'' in \textit{Proc. ACL}, 2023, pp.~10014--10037, doi: 10.18653/v1/2023.acl-long.557.
-\bibitem{pan2023programfc} L. Pan \textit{et al.}, ``Fact-checking complex claims with program-guided reasoning,'' in \textit{Proc. ACL}, 2023, pp.~6981--7004, doi: 10.18653/v1/2023.acl-long.386.
+\bibitem{wang2025ciber} S. Wang, J. R. Foulds, M. O. Gani, \textit{et al.}, ``LLM-based corroborating and refuting evidence retrieval for scientific claim verification,'' arXiv:2503.07937, 2025.
+\bibitem{narayanan2026hybrid} L. Narayanan P, Narenkarthik K, and Naren Kumar C, ``An experimental study of hybrid retrieval, NLI and open-source LLMs for scientific claim verification,'' arXiv:2611.03093, 2026.
+\bibitem{quelle2024perils} D. Quelle and A. Bovet, ``The perils and promises of fact-checking with large language models,'' \textit{Frontiers Artif. Intell.}, vol.~7, 2024, doi: 10.3389/frai.2024.1341697.
 \bibitem{chern2023factool} I.-C. Chern \textit{et al.}, ``FacTool: Factuality detection in generative AI---a tool augmented framework for multi-task and multi-domain scenarios,'' arXiv:2307.13528, 2023.
+\bibitem{cui2025verifiable} Z. Cui, T. Huang, C.-E. Chiang, \textit{et al.}, ``Toward verifiable misinformation detection: A multi-tool LLM agent framework,'' arXiv:2508.03092, 2025.
+\bibitem{trinh2025robust} T. Trinh, M. Nguyen, and T.-S. Hy, ``Towards robust fact-checking: A multi-agent system with advanced evidence retrieval,'' arXiv:2506.17878, 2025.
+\bibitem{gong2026multi} S. Gong, R. O. Sinnott, J. Qi, \textit{et al.}, ``Multi-sourced, multi-agent evidence retrieval for fact-checking,'' arXiv:2603.00267, 2026.
+\bibitem{pan2023programfc} L. Pan \textit{et al.}, ``Fact-checking complex claims with program-guided reasoning,'' in \textit{Proc. ACL}, 2023, pp.~6981--7004, doi: 10.18653/v1/2023.acl-long.386.
+\bibitem{liu2025sucea} H. Liu, Y. Zhao, A. Cohan, \textit{et al.}, ``SUCEA: Reasoning-intensive retrieval for adversarial fact-checking through claim decomposition and editing,'' arXiv:2506.04583, 2025.
 \bibitem{min2023factscore} S. Min \textit{et al.}, ``FActScore: Fine-grained atomic evaluation of factual precision in long form text generation,'' in \textit{Proc. EMNLP}, 2023, pp.~12076--12100, doi: 10.18653/v1/2023.emnlp-main.741.
 \bibitem{wei2024longform} J. Wei \textit{et al.}, ``Long-form factuality in large language models,'' in \textit{Proc. NeurIPS}, 2024.
+\bibitem{hu2025dilemmas} Q. Hu, Q. Long, and W. Wang, ``Decomposition dilemmas: Does claim decomposition boost or burden fact-checking performance?'' in \textit{Proc. NAACL}, 2025, arXiv:2411.02400.
 \bibitem{gupta2021xfact} A. Gupta and V. Srikumar, ``X-FACT: A new benchmark dataset for multilingual fact checking,'' in \textit{Proc. ACL}, 2021, pp.~675--682, doi: 10.18653/v1/2021.acl-short.86.
 \bibitem{pikuliak2023multiclaim} M. Pikuliak \textit{et al.}, ``Multilingual previously fact-checked claim retrieval,'' in \textit{Proc. EMNLP}, 2023, pp.~16477--16500, doi: 10.18653/v1/2023.emnlp-main.1027.
+\bibitem{chung2025multisynfact} Y.-L. Chung, A. Cobo, and P. Serna, ``Beyond translation: LLM-based data generation for multilingual fact-checking,'' arXiv:2502.15419, 2025.
+\bibitem{singhal2021factdril} S. Singhal, R. R. Shah, and P. Kumaraguru, ``Factorization of fact-checks for low resource Indian languages,'' arXiv:2102.11276, 2021.
 \bibitem{openai2025gptoss} OpenAI, ``gpt-oss-120b \& gpt-oss-20b model card,'' arXiv:2508.10925, 2025.
 \bibitem{yang2025qwen3} A. Yang \textit{et al.}, ``Qwen3 technical report,'' arXiv:2505.09388, 2025.
 \bibitem{mcnemar1947} Q. McNemar, ``Note on the sampling error of the difference between correlated proportions or percentages,'' \textit{Psychometrika}, vol.~12, no.~2, pp.~153--157, 1947, doi: 10.1007/BF02295996.

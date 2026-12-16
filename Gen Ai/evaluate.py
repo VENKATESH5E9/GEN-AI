@@ -48,7 +48,7 @@ def done_ids(path) -> set[str]:
 
 
 def evaluate(args) -> int:
-    kw = {"max_model_calls": args.max_calls}
+    kw = {"max_model_calls": args.max_calls, "snippet_chars": args.snippet_chars}
     if args.provider:
         kw["provider"] = args.provider
     if args.model:
@@ -196,6 +196,7 @@ def main() -> int:
     ap.add_argument("--model")
     ap.add_argument("--translator", help="provider/model that translates claims to te/hi (default: same model)")
     ap.add_argument("--max-calls", type=int, default=6, help="max LLM calls per claim inside the agent")
+    ap.add_argument("--snippet-chars", type=int, default=600, help="characters of each result shown to the LLM")
     ap.add_argument("--sleep", type=float, default=0.0, help="pause between claims (rate limits)")
     ap.add_argument("--tag", default="main")
     ap.add_argument("--summary-only", action="store_true")
