@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import statistics
 import sys
 import time
 
@@ -138,7 +139,8 @@ def summarize(tag: str) -> dict:
                  "avg_model_calls": sum(r.get("model_calls", 0) for r in ok) / max(1, len(ok)),
                  "avg_tool_calls": sum(r.get("tool_calls", 0) for r in ok) / max(1, len(ok)),
                  "avg_tokens": sum(r.get("tokens", 0) for r in ok) / max(1, len(ok)),
-                 "avg_latency_s": sum(r.get("latency", 0) for r in ok) / max(1, len(ok)),
+                 # median: one claim that ran while the computer was asleep must not distort the figure
+                 "median_latency_s": statistics.median([r.get("latency", 0) for r in ok] or [0]),
                  "downgraded": sum(bool(r.get("downgraded")) for r in rows),
                  "tool_errors": sum(r.get("tool_errors", 0) for r in ok), "retries": sum(r.get("retries", 0) for r in ok),
                  "hit_call_limit": sum(bool(r.get("hit_call_limit")) for r in rows),
@@ -169,7 +171,7 @@ def to_markdown(summary: dict) -> str:
     lines = [f"Model: `{cfg.get('provider')}/{cfg.get('model')}` · claims per label: {cfg.get('per_class')} · "
              f"max LLM calls per claim: {cfg.get('max_calls')}", "",
              "| Dataset | Lang | Method | n | Accuracy (95% CI) | Macro-F1 | Recall@1 | Recall@5 | Recall@10 | "
-             "LLM calls | Tool calls | Tokens | Latency (s) | Errors |",
+             "LLM calls | Tool calls | Tokens | Median time (s) | Errors |",
              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for e in summary["results"]:
         r = e["evidence_recall"] or {}
@@ -177,7 +179,7 @@ def to_markdown(summary: dict) -> str:
                      f"{_p(e['accuracy'])} ({_p(e['accuracy_ci95'][0])}–{_p(e['accuracy_ci95'][1])}) | "
                      f"{_p(e['macro_f1'])} | {_p(r.get('1'))} | {_p(r.get('5'))} | {_p(r.get('10'))} | "
                      f"{e['avg_model_calls']:.1f} | {e['avg_tool_calls']:.1f} | {e['avg_tokens']:.0f} | "
-                     f"{e['avg_latency_s']:.1f} | {e['errors']} |")
+                     f"{e['median_latency_s']:.1f} | {e['errors']} |")
     return "\n".join(lines) + "\n"
 
 

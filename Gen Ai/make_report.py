@@ -36,11 +36,12 @@ def main() -> None:
     ap.add_argument("--tag", default="local")
     tag = ap.parse_args().tag
     res = json.loads((RESULTS_DIR / f"summary_{tag}.json").read_text(encoding="utf-8"))["results"]
-    idx = {(r["dataset"], r["lang"], r["method"]): r for r in res}
+    full = max(r["n"] for r in res)  # conditions still running are left out
+    idx = {(r["dataset"], r["lang"], r["method"]): r for r in res if r["n"] == full}
 
     # ---- README
     md = ["| Dataset | Method | Accuracy (95% CI) | Macro-F1 | Evidence R@1 | R@5 | R@10 | LLM calls | Tokens | "
-          "Time (s) | p vs closed-book |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+          "Median time (s) | p vs closed-book |", "|---|---|---|---|---|---|---|---|---|---|---|"]
     for ds in DS:
         for m in ORDER:
             r = idx.get((ds, "en", m))
@@ -48,7 +49,7 @@ def main() -> None:
                 rec, (lo, hi), p = r["evidence_recall"] or {}, r["accuracy_ci95"], r["p_vs_closed_book"]
                 md.append(f"| {DS[ds]} | {r['name']} | **{pct(r['accuracy'])}** ({pct(lo)}–{pct(hi)}) | "
                           f"{pct(r['macro_f1'])} | {pct(rec.get('1'))} | {pct(rec.get('5'))} | {pct(rec.get('10'))} | "
-                          f"{r['avg_model_calls']:.1f} | {r['avg_tokens']:,.0f} | {r['avg_latency_s']:.0f} | "
+                          f"{r['avg_model_calls']:.1f} | {r['avg_tokens']:,.0f} | {r['median_latency_s']:.0f} | "
                           f"{'–' if p is None else f'{p:.2f}'} |")
     ml = ["| Dataset | Method | English | Telugu | Hindi |", "|---|---|---|---|---|"]
     for ds in DS:
@@ -71,7 +72,7 @@ def main() -> None:
             rec = r["evidence_recall"] or {}
             rows.append(f"{DS[ds] if i == 0 else ''} & {TEX_NAME[m]} & {pct(r['accuracy'])} & {pct(r['macro_f1'])} & "
                         + " & ".join(pct(rec.get(k), "--") for k in ("1", "5", "10"))
-                        + f" & {r['avg_model_calls']:.1f} & {r['avg_tokens']:,.0f} & {r['avg_latency_s']:.0f}\\\\")
+                        + f" & {r['avg_model_calls']:.1f} & {r['avg_tokens']:,.0f} & {r['median_latency_s']:.0f}\\\\")
         if ds == "scifact":
             rows.append("\\midrule")
     mrows = []

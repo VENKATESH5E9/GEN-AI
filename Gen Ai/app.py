@@ -161,7 +161,7 @@ with tab_results:
         rows = [{"Dataset": r["dataset"], "Lang": r["lang"], "Method": r["name"], "n": r["n"],
                  "Accuracy": r["accuracy"], "Macro-F1": r["macro_f1"],
                  "Recall@5": (r["evidence_recall"] or {}).get("5"),
-                 "LLM calls": r["avg_model_calls"], "Tokens": r["avg_tokens"], "Latency (s)": r["avg_latency_s"]}
+                 "LLM calls": r["avg_model_calls"], "Tokens": r["avg_tokens"], "Median time (s)": r["median_latency_s"]}
                 for r in s["results"]]
         st.dataframe(pd.DataFrame(rows).style.format(precision=3), width="stretch", hide_index=True)
         for fig in sorted((RESULTS_DIR / "figures").glob(f"*_{path.stem.removeprefix('summary_')}.png")):
